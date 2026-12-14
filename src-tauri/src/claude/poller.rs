@@ -80,6 +80,7 @@ impl Cache {
 }
 // Usage endpoint budget measured by ccswap 1.2.0 (poll_policy.py): about 28-30 reads per trailing hour per identity.
 const ACTIVE_READ_S: i64 = 180;
+pub(crate) const ACTIVE_READ_MIN_S: i64 = 120;
 const INACTIVE_READ_S: i64 = 600;
 const MANUAL_READ_S: i64 = 60;
 const LIMITED_FLOOR_S: i64 = 360;
@@ -275,7 +276,7 @@ impl ClaudePoller {
         let cache = &self.cache;
         let throttle = &self.throttle;
         let reads = &self.reads;
-        let active_read = self.active_wait.clamp(1, ACTIVE_READ_S);
+        let active_read = self.active_wait.clamp(ACTIVE_READ_MIN_S, ACTIVE_READ_S);
         let accounts = &self.accounts;
         let unverified_live = !matches!(live, Err(CredentialError::Absent)) && identity.is_none();
         let unknown_ownership = !matches!(live, Err(CredentialError::Absent)) && attributable.is_none();
@@ -639,7 +640,7 @@ impl ClaudePoller {
                     quota_observed,
                     available_credit_count: None,
                     credits_associated: false,
-                    fresh_for: read_interval(candidate.active).max(settings.effective.cadence_seconds as i64),
+                    fresh_for: if candidate.active { ACTIVE_READ_S.max(settings.effective.cadence_seconds as i64) } else { INACTIVE_READ_S },
                 }),
             };
             apply_policy(&mut view, settings, now);
@@ -1487,12 +1488,14 @@ mod tests {
         p.poll_once(170).await.unwrap();
         assert_eq!(reads(), 1, "the default active read interval holds");
         p.active_wait = 60;
-        p.poll_once(171).await.unwrap();
-        assert_eq!(reads(), 2, "fast usage shortens the active read interval");
-        p.active_wait = 10_000;
-        p.poll_once(300).await.unwrap();
+        p.poll_once(219).await.unwrap();
+        assert_eq!(reads(), 1, "the request budget floor holds even when usage grows fast");
+        p.poll_once(220).await.unwrap();
+        assert_eq!(reads(), 2, "fast usage shortens the active read interval to the floor");
+        p.active_wait = i64::MAX;
+        p.poll_once(399).await.unwrap();
         assert_eq!(reads(), 2);
-        p.poll_once(352).await.unwrap();
+        p.poll_once(400).await.unwrap();
         assert_eq!(reads(), 3, "a long pace never stretches the active read interval past its default");
     }
     #[tokio::test]

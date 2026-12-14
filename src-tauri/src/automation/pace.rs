@@ -5,34 +5,45 @@ pub const MIN_WAIT_S: u64 = 60;
 
 #[derive(Default)]
 pub struct Pace {
-    last: Option<(String, i64, Vec<LimitWindow>)>,
+    last: Option<(String, String, i64, Vec<LimitWindow>)>,
     wait: Option<u64>,
 }
 
 impl Pace {
-    pub fn observe(&mut self, active: Option<&AccountView>, threshold: impl Fn(&str) -> f64) {
+    pub fn observe(&mut self, active: Option<&AccountView>, threshold: impl Fn(&str) -> Option<f64>) {
         let Some(account) = active.filter(|a| a.updated_at > 0) else {
             self.last = None;
             self.wait = None;
             return;
         };
         match &self.last {
-            Some((key, at, _)) if *key == account.key && account.updated_at <= *at => return,
-            Some((key, at, windows)) if *key == account.key => {
+            Some((key, email, at, _)) if *key == account.key && *email == account.email && account.updated_at <= *at => return,
+            Some((key, email, at, windows)) if *key == account.key && *email == account.email => {
                 let elapsed = (account.updated_at - at) as f64;
                 self.wait = account.windows.iter().filter_map(|window| {
+                    let limit = threshold(&window.kind)?;
                     let before = windows.iter().find(|w| w.kind == window.kind && w.resets_at == window.resets_at)?;
                     let rate = (window.used_percent - before.used_percent) / elapsed;
-                    (rate > 0.0).then(|| ((threshold(&window.kind) - window.used_percent).max(0.0) / rate / 3.0) as u64)
+                    (rate > 0.0).then(|| ((limit - window.used_percent).max(0.0) / rate / 3.0) as u64)
                 }).min();
             }
             _ => self.wait = None,
         }
-        self.last = Some((account.key.clone(), account.updated_at, account.windows.clone()));
+        self.last = Some((account.key.clone(), account.email.clone(), account.updated_at, account.windows.clone()));
     }
 
-    pub fn wait(&self, cadence: u64) -> u64 {
-        self.wait.map_or(cadence, |wait| wait.clamp(MIN_WAIT_S.min(cadence), cadence))
+    /// The adaptive step, when usage is growing, never shorter than `floor`.
+    pub fn step(&self, floor: u64) -> Option<u64> {
+        self.wait.map(|wait| wait.max(floor))
+    }
+
+    /// Seconds until the next check, counted from the last reading so an early wake does not push it back.
+    pub fn wait(&self, cadence: u64, floor: u64, now: i64) -> u64 {
+        let Some(step) = self.step(floor.min(cadence)).map(|step| step.min(cadence)) else {
+            return cadence;
+        };
+        let due = self.last.as_ref().map_or(now, |(_, _, at, _)| at + step as i64);
+        if due > now { (due - now) as u64 } else { step }
     }
 }
 
@@ -56,9 +67,9 @@ mod tests {
     fn paced(samples: &[(i64, f64)]) -> u64 {
         let mut pace = Pace::default();
         for &(at, used) in samples {
-            pace.observe(Some(&active(at, used, 10.0)), |_| 90.0);
+            pace.observe(Some(&active(at, used, 10.0)), |_| Some(90.0));
         }
-        pace.wait(300)
+        pace.wait(300, MIN_WAIT_S, samples.last().map_or(0, |s| s.0))
     }
 
     #[test]
@@ -83,26 +94,55 @@ mod tests {
     #[test]
     fn a_reset_or_another_account_starts_over() {
         let mut pace = Pace::default();
-        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| 90.0);
+        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| Some(90.0));
         let mut after_reset = active(1_300, 60.0, 10.0);
         after_reset.windows[0].resets_at = Some(200_000);
         after_reset.windows[1].used_percent = 10.0;
-        pace.observe(Some(&after_reset), |_| 90.0);
-        assert_eq!(pace.wait(300), 300);
-        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| 90.0);
+        pace.observe(Some(&after_reset), |_| Some(90.0));
+        assert_eq!(pace.wait(300, MIN_WAIT_S, 1_300), 300);
+        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| Some(90.0));
         let mut other = active(1_300, 80.0, 10.0);
         other.key = "b".into();
-        pace.observe(Some(&other), |_| 90.0);
-        assert_eq!(pace.wait(300), 300);
+        pace.observe(Some(&other), |_| Some(90.0));
+        assert_eq!(pace.wait(300, MIN_WAIT_S, 1_300), 300);
     }
 
     #[test]
     fn the_same_sample_seen_again_keeps_the_last_pace() {
         let mut pace = Pace::default();
-        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| 90.0);
-        pace.observe(Some(&active(1_300, 60.0, 10.0)), |_| 90.0);
-        pace.observe(Some(&active(1_300, 60.0, 10.0)), |_| 90.0);
-        assert_eq!(pace.wait(300), 150);
-        assert_eq!(pace.wait(120), 120, "the setting stays the upper bound");
+        pace.observe(Some(&active(1_000, 40.0, 10.0)), |_| Some(90.0));
+        pace.observe(Some(&active(1_300, 60.0, 10.0)), |_| Some(90.0));
+        pace.observe(Some(&active(1_300, 60.0, 10.0)), |_| Some(90.0));
+        assert_eq!(pace.wait(300, MIN_WAIT_S, 1_300), 150);
+        assert_eq!(pace.wait(120, MIN_WAIT_S, 1_300), 120, "the setting stays the upper bound");
+    }
+
+    #[test]
+    fn an_early_wake_keeps_the_deadline_of_the_last_reading() {
+        let mut pace = Pace::default();
+        pace.observe(Some(&active(1_000, 10.0, 10.0)), |_| Some(90.0));
+        pace.observe(Some(&active(1_060, 50.0, 10.0)), |_| Some(90.0));
+        assert_eq!(pace.wait(300, MIN_WAIT_S, 1_115), 5, "a manual wake 55 s after the reading still checks at 60 s");
+        assert_eq!(pace.wait(300, MIN_WAIT_S, 1_200), 60, "past due without a new reading waits a full step");
+        assert_eq!(pace.wait(300, 120, 1_060), 120, "Claude keeps its request budget floor");
+    }
+
+    #[test]
+    fn a_different_owner_behind_the_same_key_starts_over() {
+        let mut pace = Pace::default();
+        pace.observe(Some(&active(1_000, 10.0, 10.0)), |_| Some(90.0));
+        let mut other = active(1_300, 80.0, 10.0);
+        other.email = "b@x.test".into();
+        pace.observe(Some(&other), |_| Some(90.0));
+        assert_eq!(pace.step(MIN_WAIT_S), None);
+    }
+
+    #[test]
+    fn a_window_that_does_not_bind_is_ignored_and_a_model_threshold_is_used() {
+        let mut pace = Pace::default();
+        let threshold = |kind: &str| match kind { "weekly" => Some(45.0), _ => None };
+        pace.observe(Some(&active(1_000, 10.0, 10.0)), threshold);
+        pace.observe(Some(&active(1_300, 80.0, 30.0)), threshold);
+        assert_eq!(pace.step(MIN_WAIT_S), Some(75), "only the bound weekly window: 15% left at 4%/min");
     }
 }

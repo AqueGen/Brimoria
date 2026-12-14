@@ -103,7 +103,7 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
                 let Some(worker) = &state.claude_poller else { return };
                 let mut worker = worker.lock().await;
                 worker.manual |= state.claude_manual.swap(false, Ordering::SeqCst);
-                worker.active_wait = pace.wait(policy.effective.cadence_seconds) as i64;
+                worker.active_wait = pace.step(claude::poller::ACTIVE_READ_MIN_S as u64).map_or(i64::MAX, |step| step as i64);
                 let snapshot = if current() { worker.poll_with_policy(now, &policy).await } else { None };
                 let _gate = worker.accounts.coordinator.gate.lock().await;
                 let accepted = snapshot
@@ -114,7 +114,7 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
             }
         };
         if let Some((snapshot, _)) = &accepted {
-            pace.observe(snapshot.accounts.iter().find(|a| a.service == service && a.active), |kind| policy.effective.threshold(kind));
+            pace.observe(snapshot.accounts.iter().find(|a| a.service == service && a.active), |kind| automation::observation::binding_threshold(kind, &policy.effective, &policy.effective.models));
         }
         if let Some((snapshot, generation)) = accepted {
             if handle.state::<general_settings::GeneralSettings>().view().effective.record_request_diagnostics {
@@ -126,7 +126,8 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
             }
         }
         let now = poller::unix_now();
-        let cadence = pace.wait(settings.policy(service).effective.cadence_seconds);
+        let floor = if service == Service::Claude { claude::poller::ACTIVE_READ_MIN_S as u64 } else { automation::pace::MIN_WAIT_S };
+        let cadence = pace.wait(settings.policy(service).effective.cadence_seconds, floor, now);
         drop(permit);
         automation::lifecycle::wait(wake, now, cadence, retry).await;
     }

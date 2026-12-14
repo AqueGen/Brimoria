@@ -92,6 +92,28 @@ pub struct Quota {
     pub free_at: Option<i64>,
 }
 
+pub(crate) fn binding_threshold(kind: &str, policy: &Policy, models: &ModelSelection) -> Option<f64> {
+    let model = kind
+        .split_once(':')
+        .filter(|(kind, _)| matches!(*kind, "5h" | "weekly"))
+        .and_then(|(_, name)| model_name(name));
+    let binds = match kind {
+        "5h" => policy.windows != GeneralWindows::Weekly,
+        "weekly" => policy.windows != GeneralWindows::FiveHour,
+        _ => model.as_ref().is_some_and(|name| {
+            policy.model_thresholds.contains_key(name)
+                || match models {
+                    ModelSelection::None => false,
+                    ModelSelection::All => true,
+                    ModelSelection::Named(selected) => {
+                        selected.split(',').filter_map(model_name).any(|selected| selected == *name)
+                    }
+                }
+        }),
+    };
+    binds.then(|| model.as_deref().map_or_else(|| policy.threshold(kind), |name| policy.model_threshold(name)))
+}
+
 pub fn assess(
     service: Service,
     usage: &Usage,
@@ -115,25 +137,6 @@ pub fn assess(
     let mut free_unknown = false;
     for window in usage.windows.iter().filter(|w| w.counts()) {
         let is_general = matches!(window.kind.as_str(), "5h" | "weekly");
-        let model = window
-            .kind
-            .split_once(':')
-            .filter(|(kind, _)| matches!(*kind, "5h" | "weekly"))
-            .and_then(|(_, name)| model_name(name));
-        let binds = match window.kind.as_str() {
-            "5h" => policy.windows != GeneralWindows::Weekly,
-            "weekly" => policy.windows != GeneralWindows::FiveHour,
-            _ => model.as_ref().is_some_and(|name| {
-                policy.model_thresholds.contains_key(name)
-                    || match models {
-                        ModelSelection::None => false,
-                        ModelSelection::All => true,
-                        ModelSelection::Named(selected) => {
-                            selected.split(',').filter_map(model_name).any(|selected| selected == *name)
-                        }
-                    }
-            }),
-        };
         let measured = window
             .effective(now)
             .filter(|p| p.is_finite() && *p >= 0.0);
@@ -143,18 +146,14 @@ pub fn assess(
         if let Some(used) = measured.filter(|_| is_general) {
             general = Some(general.map_or(used, |previous| previous.max(used)));
         }
-        if !binds {
+        let Some(threshold) = binding_threshold(&window.kind, policy, models) else {
             continue;
-        }
+        };
         let Some(used) = measured else {
             unknown = true;
             continue;
         };
         measured_gate = true;
-        let threshold = model.as_deref().map_or_else(
-            || policy.threshold(&window.kind),
-            |name| policy.model_threshold(name),
-        );
         if used >= threshold {
             match window.resets_at {
                 Some(reset) => free_at = free_at.max(Some(reset)),
