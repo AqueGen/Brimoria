@@ -11,7 +11,7 @@ export const LOGIN_LINES = [
 export const fixturePolicy: Policy = {
   autoSwitch: true, primary: null, strategy: "best", windows: "both", models: { mode: "none" },
   baseThreshold: 90, weeklyFallback: null, fiveHourThreshold: null, weeklyThreshold: null, modelThresholds: {},
-  cadenceSeconds: 60, cooldownSeconds: 300, hysteresis: 10, failureCount: 3, approachingThreshold: 80,
+  cadenceSeconds: 300, cooldownSeconds: 300, hysteresis: 10, failureCount: 3, approachingThreshold: 80,
   weeklyWarning: false, weeklyWarningHours: 6, weeklyWarningUnused: 40,
 };
 

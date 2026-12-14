@@ -354,7 +354,9 @@ impl ClaudePoller {
                         auth,
                         ReadResult {
                             value: None,
-                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if last.is_some() {
+                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if proof == Proof::Foreign || old.is_some_and(|c| c.health == Health::UnknownIdentity) {
+                                Health::UnknownIdentity
+                            } else if last.is_some() {
                                 Health::Stale
                             } else {
                                 Health::Unavailable
@@ -1172,6 +1174,40 @@ mod tests {
         let meta = row.provider.as_ref().unwrap();
         assert!(row.windows.is_empty() && meta.usage.is_none(), "org-b usage must not stay on an org-c credential");
         assert_eq!(meta.request.as_ref().unwrap().last_success, None);
+        assert_eq!(meta.health, Health::UnknownIdentity, "a proven other owner must not look like a quota read failure");
+    }
+    struct Flaky(Arc<std::sync::atomic::AtomicBool>);
+    impl super::super::accounts::IdentityProbe for Flaky {
+        fn identity<'a>(&'a self, auth: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, super::super::accounts::AccountError>> {
+            Box::pin(async move {
+                if self.0.load(Ordering::SeqCst) {
+                    return Err(super::super::accounts::AccountError::Store);
+                }
+                super::super::accounts::tests::Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(auth).await
+            })
+        }
+    }
+    #[tokio::test]
+    async fn a_failed_profile_retry_keeps_a_proven_other_owner_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut accounts, target) = setup(t.path(), usize::MAX);
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        Arc::get_mut(&mut accounts).unwrap().probe = Arc::new(Flaky(failing.clone()));
+        let slot = target.dir.join(".credentials.json");
+        fresh(&slot);
+        let mut p = ClaudePoller::new(accounts, Arc::new(Failing(AtomicUsize::new(0))), Arc::new(Refresh(AtomicUsize::new(0))));
+        p.poll_once(100).await.unwrap();
+        let mut other = read_object(&slot).unwrap();
+        other["fixtureOrg"] = "org-c".into();
+        other["claudeAiOauth"]["refreshToken"] = "synthetic-grant-org-c".into();
+        crate::store::write_atomic(&slot, &serde_json::to_vec(&other).unwrap()).unwrap();
+        let (s, _) = p.poll_once(200).await.unwrap();
+        assert_eq!(s.accounts.iter().find(|a| a.key == target.key).unwrap().provider.as_ref().unwrap().health, Health::UnknownIdentity);
+        failing.store(true, Ordering::SeqCst);
+        let (s, _) = p.poll_once(1_000).await.unwrap();
+        let meta = s.accounts.iter().find(|a| a.key == target.key).unwrap().provider.as_ref().unwrap().clone();
+        assert_eq!(meta.request.as_ref().unwrap().operation, Operation::Profile, "the retry must have run");
+        assert_eq!(meta.health, Health::UnknownIdentity, "an inconclusive retry keeps the other-owner verdict");
     }
     #[tokio::test]
     async fn a_failed_profile_during_rotation_hides_but_keeps_the_last_usage() {

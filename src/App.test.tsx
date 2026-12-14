@@ -276,7 +276,7 @@ test("the provider card shows switching status, toggles auto-switch and edits se
     }
   });
   render(<App initial={defaultGeneralView} />);
-  expect((await screen.findAllByText(/checks every 1 min/)).length).toBeGreaterThan(0);
+  expect((await screen.findAllByText(/checks every 5 min/)).length).toBeGreaterThan(0);
   const toggle = (await screen.findAllByRole("switch", { name: t("setting.autoSwitch") }))[0];
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   await userEvent.click(toggle);
@@ -402,7 +402,7 @@ test("automation reports execution deferrals from the app worker", async () => {
   expect(screen.queryByText(/A running Codex session may be using/)).toBeNull();
 });
 
-test.each(["en", "uk", "ru"] as const)("announces confirmed Codex switches in the main window in %s", async locale => {
+test.each(["en", "uk", "ru"] as const)("announces the first confirmed Codex switch once in the main window in %s", async locale => {
   setLang(locale);
   render(<App />);
   await screen.findByText(t("popup.emptyTitle"));
@@ -412,7 +412,16 @@ test.each(["en", "uk", "ru"] as const)("announces confirmed Codex switches in th
   await userEvent.click(screen.getByRole("button", { name: t("ui.gotIt") }));
   expect(screen.queryByText(t("switch.codexRestart"))).toBeNull();
   await act(async () => handlers["codex-restart-required"](null));
+  expect(screen.queryByText(t("switch.codexRestart"))).toBeNull();
+});
+
+test("dismissing the Codex restart notice in another window hides it here", async () => {
+  render(<App />);
+  await screen.findByText(t("popup.emptyTitle"));
+  await act(async () => handlers["codex-restart-required"](null));
   expect(screen.getByRole("status").textContent).toBe(t("switch.codexRestart"));
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "codexRestartNoticeSeen", newValue: "1" })); });
+  expect(screen.queryByText(t("switch.codexRestart"))).toBeNull();
 });
 
 test.each(["en", "uk", "ru"] as const)("settings help shows defaults and provider-specific switching guidance in %s", async locale => {

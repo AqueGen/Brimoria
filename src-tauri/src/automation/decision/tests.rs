@@ -636,7 +636,7 @@ fn preview_cannot_infer_new_quota_from_clock_or_other_service_publication() {
             reason: StayReason::NoEligibleTarget
         }
     );
-    input.now = NOW + 61;
+    input.now = NOW + settings.effective.cadence_seconds as i64 + 1;
     assert_eq!(
         decide(&input),
         Decision::Defer {

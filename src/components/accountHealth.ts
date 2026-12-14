@@ -25,7 +25,6 @@ export function accountHealth(account: AccountView, takenAt: number) {
   else if (health && health !== "fresh") message = t(`details.${health}`);
   if (stale && !rateLimited && message !== staleText) message = `${message} · ${staleText}`;
   const lastSuccessText = lastSuccess == null ? null : new Date(lastSuccess * 1000).toLocaleString(lang);
-  const unusable = needsLogin || recovery || health === "unknown_identity" ||
-    (!stale && (Boolean(error) || health === "unavailable" || health === "paused"));
+  const unusable = needsLogin || recovery || health === "unknown_identity";
   return { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable };
 }

@@ -23,7 +23,7 @@ import { UsagePage } from "./components/UsagePage";
 import { AccountPage, accountRef, HistoryPage, ResetsPage } from "./components/AccountPages";
 import { LegacyImport, migrationIssue, type LegacyIssue, type LegacyView } from "./components/LegacyImport";
 import { AccountOrderReset, ProviderOrdering } from "./components/Ordering";
-import { CodexRestartNotice } from "./components/CodexRestartNotice";
+import { CodexRestartNotice, markRestartNoticeSeen, onRestartNoticeSeen, restartNoticeSeen } from "./components/CodexRestartNotice";
 import { actionError, serviceName } from "./components/automationText";
 import type { AutomationActivity, Preview, SettingsView } from "./state/automation";
 import type { AccountView, Service } from "./state/types";
@@ -151,8 +151,9 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
 
   useEffect(() => {
     let current = true;
-    const subscription = listen("codex-restart-required", () => { if (current) setRestart(true); }).catch(() => undefined);
-    return () => { current = false; void subscription.then(off => off?.()); };
+    const subscription = listen("codex-restart-required", () => { if (current && !restartNoticeSeen()) setRestart(true); }).catch(() => undefined);
+    const offSeen = onRestartNoticeSeen(() => setRestart(false));
+    return () => { current = false; offSeen(); void subscription.then(off => off?.()); };
   }, []);
 
   useEffect(() => {
@@ -410,7 +411,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
                 locked={!!login || busy} mutation={mutation} onView={view => setPolicies(previous => mergePolicy(previous, provider, view))} orderRevision={order.view.revision}
                 onClose={() => setPanel(null)} onOpenSettings={() => { setPanel(null); showSettings("switching", provider); }}
                 footer={initialOrder && accounts.some(a => a.saved) && <AccountOrderReset order={order} service={provider} />} />}
-              {restarting && <CodexRestartNotice visible dismiss={() => setRestart(false)} />}
+              {restarting && <CodexRestartNotice visible dismiss={() => { markRestartNoticeSeen(); setRestart(false); }} />}
               {accounts.length ? <AccountTable accounts={accounts} order={initialOrder && order} reorderable={!restarting} takenAt={snapshot.takenAt} onError={fail} onSignIn={() => startLogin(provider)} locked={!!login} mutation={mutation}
                 onDetails={account => setDetails(accountRef(account))}
                 onSwitched={switched}
@@ -420,7 +421,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
               </div>}
               </ServiceSection>;
           })}
-          {showRestart && accountsEmpty && <CodexRestartNotice visible dismiss={() => setRestart(false)} />}
+          {showRestart && accountsEmpty && <CodexRestartNotice visible dismiss={() => { markRestartNoticeSeen(); setRestart(false); }} />}
           {wide && !accountsEmpty && shownProviders.some(provider => thresholdsFor(provider)) && <p className="ledger-footer quiet">{t("ui.switchTick")}</p>}
           </>}
           {page === "history" && <HistoryPage accounts={presentedAccounts} services={providers} takenAt={snapshot.takenAt} />}
