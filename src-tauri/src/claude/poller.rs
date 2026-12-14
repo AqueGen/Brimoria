@@ -121,6 +121,7 @@ pub(crate) struct ClaudePoller {
     poll_revision: u64,
     active_key: Option<String>,
     pub(crate) manual: bool,
+    pub(crate) active_wait: i64,
 }
 struct Candidate {
     key: String,
@@ -155,6 +156,7 @@ impl ClaudePoller {
             poll_revision: 0,
             active_key: None,
             manual: false,
+            active_wait: ACTIVE_READ_S,
         }
     }
     #[cfg(test)]
@@ -273,6 +275,7 @@ impl ClaudePoller {
         let cache = &self.cache;
         let throttle = &self.throttle;
         let reads = &self.reads;
+        let active_read = self.active_wait.clamp(1, ACTIVE_READ_S);
         let accounts = &self.accounts;
         let unverified_live = !matches!(live, Err(CredentialError::Absent)) && identity.is_none();
         let unknown_ownership = !matches!(live, Err(CredentialError::Absent)) && attributable.is_none();
@@ -323,7 +326,7 @@ impl ClaudePoller {
                 return None;
             }
             let proven = !candidate.active && old.is_some_and(|c| c.proven && c.same_owner(candidate.identity.as_ref()));
-            let due = reads.get(&pace).is_none_or(|&at| now >= at + read_interval(candidate.active)
+            let due = reads.get(&pace).is_none_or(|&at| now >= at + if candidate.active { active_read } else { INACTIVE_READ_S }
                 || candidate.active && (previous_active != Some(pace.as_str()) || manual && now >= at + MANUAL_READ_S));
             if !due && (candidate.active || proven) {
                 return None;
@@ -636,7 +639,7 @@ impl ClaudePoller {
                     quota_observed,
                     available_credit_count: None,
                     credits_associated: false,
-                    fresh_for: read_interval(candidate.active),
+                    fresh_for: read_interval(candidate.active).max(settings.effective.cadence_seconds as i64),
                 }),
             };
             apply_policy(&mut view, settings, now);
@@ -1473,6 +1476,26 @@ mod tests {
         assert_eq!(probe.count("org-a"), 2);
     }
     #[tokio::test]
+    async fn a_short_pace_reads_the_active_account_sooner() {
+        let t = tempfile::tempdir().unwrap();
+        let (accounts, target) = setup(t.path(), usize::MAX);
+        fresh(&target.dir.join(".credentials.json"));
+        let reader = Arc::new(Reader { seen: Mutex::new(vec![]), change: None });
+        let mut p = ClaudePoller::new(accounts, reader.clone(), Arc::new(Refresh(AtomicUsize::new(0))));
+        let reads = || reader.seen.lock().unwrap().iter().filter(|s| s.as_str() == "org-a").count();
+        p.poll_once(100).await.unwrap();
+        p.poll_once(170).await.unwrap();
+        assert_eq!(reads(), 1, "the default active read interval holds");
+        p.active_wait = 60;
+        p.poll_once(171).await.unwrap();
+        assert_eq!(reads(), 2, "fast usage shortens the active read interval");
+        p.active_wait = 10_000;
+        p.poll_once(300).await.unwrap();
+        assert_eq!(reads(), 2);
+        p.poll_once(352).await.unwrap();
+        assert_eq!(reads(), 3, "a long pace never stretches the active read interval past its default");
+    }
+    #[tokio::test]
     async fn ten_one_minute_ticks_stay_inside_the_usage_budget() {
         let t = tempfile::tempdir().unwrap();
         let (mut accounts, target) = setup(t.path(), usize::MAX);
@@ -1596,7 +1619,7 @@ mod tests {
             assert_eq!((active.updated_at, active.windows.len()), (100, 1), "save: {save}");
             assert!(decision_fresh(&active, 130, 130, &policy), "save: {save}");
             assert_eq!(active.provider.as_ref().unwrap().quota_state, QuotaState::Usable);
-            assert!(!decision_fresh(&active, 281, 281, &policy), "stale once older than 180 s without a read");
+            assert!(!decision_fresh(&active, 401, 401, &policy), "stale once older than the 300 s check interval without a read");
         }
     }
     #[tokio::test]
@@ -1850,7 +1873,8 @@ mod tests {
         assert_eq!(check(340).await.0, false, "waiting after a 429");
         assert_eq!(check(640).await, (true, QuotaState::Usable), "read again after the wait");
         assert_eq!(check(790).await.0, true);
-        assert_eq!(check(890).await, (false, QuotaState::Unknown), "the post-429 wait outlives the reading");
+        assert_eq!(check(890).await, (true, QuotaState::Usable), "inside the reading life");
+        assert_eq!(check(941).await, (false, QuotaState::Unknown), "the post-429 wait outlives the reading");
         assert_eq!(reader.reads.load(Ordering::SeqCst), 3);
     }
     #[tokio::test]
