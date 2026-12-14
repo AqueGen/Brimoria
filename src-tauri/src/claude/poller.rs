@@ -1276,7 +1276,7 @@ mod tests {
             let last = std::sync::RwLock::new(Snapshot::default());
             let live = p.accounts.live.credentials.clone();
             p.poll_once(100).await.unwrap();
-            let mut now = 280;
+            let mut now = 100 + ACTIVE_READ_S;
             let mut waits = vec![];
             for round in 0..6 {
                 let (s, _) = p.poll_once(now).await.unwrap();
@@ -1490,12 +1490,14 @@ mod tests {
         assert!(reads("org-a") <= 4, "active reads: {}", reads("org-a"));
         assert_eq!(reads("org-b"), 1);
         assert_eq!(probe.count("org-b"), 1);
+        let last_read = 100 + 2 * ACTIVE_READ_S;
+        p.poll_once(last_read).await.unwrap();
         let before = reads("org-a");
         p.manual = true;
-        p.poll_once(670).await.unwrap();
+        p.poll_once(last_read + MANUAL_READ_S / 2).await.unwrap();
         assert_eq!(reads("org-a"), before, "a manual refresh waits a minute after the last read");
         p.manual = true;
-        p.poll_once(700).await.unwrap();
+        p.poll_once(last_read + MANUAL_READ_S).await.unwrap();
         assert_eq!(reads("org-a"), before + 1);
     }
     #[tokio::test]
@@ -1559,16 +1561,18 @@ mod tests {
         let reader = Throttled::new(&[0, 2], 0);
         let mut p = ClaudePoller::new(accounts.clone(), reader.clone(), Arc::new(Refresh(AtomicUsize::new(0))));
         let reads = || reader.reads.load(Ordering::SeqCst);
+        let limited_at = 100 + ACTIVE_READ_S;
+        let wait_ends = limited_at + LIMITED_FLOOR_S;
         p.poll_once(100).await.unwrap();
-        p.poll_once(280).await.unwrap();
-        assert_eq!(reads(), 2, "the second read gets a 429 and waits until 640");
+        p.poll_once(limited_at).await.unwrap();
+        assert_eq!(reads(), 2, "the second read gets a 429 and waits until {wait_ends}");
         let saved = accounts.save_live(None).await.unwrap();
-        for now in [300, 400, 600] {
+        for now in [limited_at + 20, limited_at + 120, wait_ends - 40] {
             let (s, _) = p.poll_once(now).await.unwrap();
             assert_eq!(s.accounts.iter().find(|a| a.active).unwrap().key, saved.key);
             assert_eq!(reads(), 2, "saving the live account does not end the 429 wait at {now}");
         }
-        p.poll_once(640).await.unwrap();
+        p.poll_once(wait_ends).await.unwrap();
         assert_eq!(reads(), 3);
     }
     #[tokio::test]
@@ -1596,7 +1600,8 @@ mod tests {
             assert_eq!((active.updated_at, active.windows.len()), (100, 1), "save: {save}");
             assert!(decision_fresh(&active, 130, 130, &policy), "save: {save}");
             assert_eq!(active.provider.as_ref().unwrap().quota_state, QuotaState::Usable);
-            assert!(!decision_fresh(&active, 281, 281, &policy), "stale once older than 180 s without a read");
+            let stale_at = 100 + ACTIVE_READ_S + 1;
+            assert!(!decision_fresh(&active, stale_at, stale_at, &policy), "stale once older than {ACTIVE_READ_S} s without a read");
         }
     }
     #[tokio::test]
@@ -1799,14 +1804,16 @@ mod tests {
         let reader = Arc::new(Rotating(throttled.clone(), accounts.live.credentials.clone()));
         let mut p = ClaudePoller::new(accounts, reader, Arc::new(Refresh(AtomicUsize::new(0))));
         let reads = || throttled.reads.load(Ordering::SeqCst);
+        let limited_at = 100 + ACTIVE_READ_S;
+        let wait_ends = limited_at + LIMITED_FLOOR_S;
         p.poll_once(100).await.unwrap();
-        let _ = p.poll_once(280).await;
-        assert_eq!(reads(), 2, "the 429 at 280 is dropped because the live document rotated mid-flight");
-        for now in [340, 460, 600] {
+        let _ = p.poll_once(limited_at).await;
+        assert_eq!(reads(), 2, "the 429 at {limited_at} is dropped because the live document rotated mid-flight");
+        for now in [limited_at + 60, limited_at + 180, wait_ends - 40] {
             let _ = p.poll_once(now).await;
-            assert_eq!(reads(), 2, "no request before the 429 deadline at 640, tick {now}");
+            assert_eq!(reads(), 2, "no request before the 429 deadline at {wait_ends}, tick {now}");
         }
-        p.poll_once(640).await.unwrap();
+        p.poll_once(wait_ends).await.unwrap();
         assert_eq!(reads(), 3);
     }
     #[tokio::test]
@@ -1825,9 +1832,9 @@ mod tests {
         p.manual = true;
         p.poll_once(130).await.unwrap();
         assert_eq!(reads(), 1, "a rotation inside the manual cooldown sends no request");
-        p.poll_once(250).await.unwrap();
+        p.poll_once(100 + ACTIVE_READ_S - 30).await.unwrap();
         assert_eq!(reads(), 1, "a rotation inside the read interval sends no request");
-        p.poll_once(280).await.unwrap();
+        p.poll_once(100 + ACTIVE_READ_S).await.unwrap();
         assert_eq!(reads(), 2);
     }
     #[tokio::test]
@@ -1844,13 +1851,15 @@ mod tests {
             let active = s.accounts.iter().find(|a| a.active).unwrap().clone();
             (decision_fresh(&active, now, now, &policy), active.provider.unwrap().quota_state)
         };
+        let limited_at = 100 + ACTIVE_READ_S;
+        let wait_ends = limited_at + LIMITED_FLOOR_S;
         assert_eq!(check(100).await, (true, QuotaState::Usable));
-        assert_eq!(check(250).await, (true, QuotaState::Usable), "150 s old");
-        assert_eq!(check(280).await.0, false, "429");
-        assert_eq!(check(340).await.0, false, "waiting after a 429");
-        assert_eq!(check(640).await, (true, QuotaState::Usable), "read again after the wait");
-        assert_eq!(check(790).await.0, true);
-        assert_eq!(check(890).await, (false, QuotaState::Unknown), "the post-429 wait outlives the reading");
+        assert_eq!(check(limited_at - 30).await, (true, QuotaState::Usable), "just inside the interval");
+        assert_eq!(check(limited_at).await.0, false, "429");
+        assert_eq!(check(limited_at + 60).await.0, false, "waiting after a 429");
+        assert_eq!(check(wait_ends).await, (true, QuotaState::Usable), "read again after the wait");
+        assert_eq!(check(wait_ends + 150).await.0, true);
+        assert_eq!(check(wait_ends + ACTIVE_READ_S + 30).await, (false, QuotaState::Unknown), "the post-429 wait outlives the reading");
         assert_eq!(reader.reads.load(Ordering::SeqCst), 3);
     }
     #[tokio::test]
@@ -1867,7 +1876,8 @@ mod tests {
         let last = std::sync::RwLock::new(Snapshot::default());
         let (first, _) = p.poll_once(100).await.unwrap();
         crate::poller::merge_snapshot(&last, Service::Claude, first);
-        let (s, _) = p.poll_once(280).await.unwrap();
+        let failed_at = 100 + ACTIVE_READ_S;
+        let (s, _) = p.poll_once(failed_at).await.unwrap();
         let active = s.accounts.iter().find(|a| a.active).unwrap();
         assert_eq!(active.updated_at, 100);
         assert_eq!(active.headroom, 0.0);
@@ -1876,7 +1886,7 @@ mod tests {
         let accepted = crate::poller::merge_snapshot(&last, Service::Claude, s.clone());
         assert_eq!(accepted.observations[0].consecutive_failures, 1);
         assert_eq!(crate::poller::merge_snapshot(&last, Service::Claude, s).observations[0].consecutive_failures, 1);
-        let (skipped, _) = p.poll_once(290).await.unwrap();
+        let (skipped, _) = p.poll_once(failed_at + 10).await.unwrap();
         assert_eq!(crate::poller::merge_snapshot(&last, Service::Claude, skipped).observations[0].consecutive_failures, 1);
         assert_eq!(reader.0.load(Ordering::SeqCst), 2);
     }
