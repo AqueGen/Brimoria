@@ -138,6 +138,12 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
   const takenAt = snapshot.takenAt;
   const orderRevision = order.view.revision;
   const generations = (snapshot.observations ?? []).map(o => `${o.service}${o.generation}`).join(",");
+  const [minute, setMinute] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setMinute(m => m + 1), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  // A quota window can reset between limit checks, so the local preview is recomputed every minute.
   const stamp = `${takenAt}:${generations}:${codexRevision}:${claudeRevision}:${orderRevision}`;
   useEffect(() => {
     if (!initial || !takenAt) return;
@@ -149,7 +155,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
       void call<Preview>("preview_automation", { service }).then(settle).catch(() => settle(undefined));
     }
     return () => { live = false; };
-  }, [initial, stamp]);
+  }, [initial, stamp, minute]);
 
   const open = () => call("open_main").catch(fail);
   const switchTo = (a: AccountView) => {

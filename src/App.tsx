@@ -23,7 +23,7 @@ import { UsagePage } from "./components/UsagePage";
 import { AccountPage, accountRef, HistoryPage, ResetsPage } from "./components/AccountPages";
 import { LegacyImport, migrationIssue, type LegacyIssue, type LegacyView } from "./components/LegacyImport";
 import { AccountOrderReset, ProviderOrdering } from "./components/Ordering";
-import { CodexRestartNotice, markRestartNoticeSeen, restartNoticeSeen } from "./components/CodexRestartNotice";
+import { CodexRestartNotice, markRestartNoticeSeen, onRestartNoticeSeen, restartNoticeSeen } from "./components/CodexRestartNotice";
 import { actionError, serviceName } from "./components/automationText";
 import type { AutomationActivity, Preview, SettingsView } from "./state/automation";
 import type { AccountView, Service } from "./state/types";
@@ -152,7 +152,8 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   useEffect(() => {
     let current = true;
     const subscription = listen("codex-restart-required", () => { if (current && !restartNoticeSeen()) setRestart(true); }).catch(() => undefined);
-    return () => { current = false; void subscription.then(off => off?.()); };
+    const offSeen = onRestartNoticeSeen(() => setRestart(false));
+    return () => { current = false; offSeen(); void subscription.then(off => off?.()); };
   }, []);
 
   useEffect(() => {

@@ -415,6 +415,15 @@ test.each(["en", "uk", "ru"] as const)("announces the first confirmed Codex swit
   expect(screen.queryByText(t("switch.codexRestart"))).toBeNull();
 });
 
+test("dismissing the Codex restart notice in another window hides it here", async () => {
+  render(<App />);
+  await screen.findByText(t("popup.emptyTitle"));
+  await act(async () => handlers["codex-restart-required"](null));
+  expect(screen.getByRole("status").textContent).toBe(t("switch.codexRestart"));
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "codexRestartNoticeSeen", newValue: "1" })); });
+  expect(screen.queryByText(t("switch.codexRestart"))).toBeNull();
+});
+
 test.each(["en", "uk", "ru"] as const)("settings help shows defaults and provider-specific switching guidance in %s", async locale => {
   setLang(locale);
   snap = fixtureSnapshot("automation");

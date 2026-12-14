@@ -354,7 +354,9 @@ impl ClaudePoller {
                         auth,
                         ReadResult {
                             value: None,
-                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if last.is_some() {
+                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if proof == Proof::Foreign {
+                                Health::UnknownIdentity
+                            } else if last.is_some() {
                                 Health::Stale
                             } else {
                                 Health::Unavailable
@@ -1172,6 +1174,7 @@ mod tests {
         let meta = row.provider.as_ref().unwrap();
         assert!(row.windows.is_empty() && meta.usage.is_none(), "org-b usage must not stay on an org-c credential");
         assert_eq!(meta.request.as_ref().unwrap().last_success, None);
+        assert_eq!(meta.health, Health::UnknownIdentity, "a proven other owner must not look like a quota read failure");
     }
     #[tokio::test]
     async fn a_failed_profile_during_rotation_hides_but_keeps_the_last_usage() {
