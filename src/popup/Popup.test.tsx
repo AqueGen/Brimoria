@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setLang, t } from "../i18n";
@@ -351,4 +351,18 @@ test("Switch to next is disabled without a next account", async () => {
   snapshot = { takenAt: 1, accounts: [acct({ active: true })] };
   render(<Popup initial={defaultGeneralView} />);
   expect((screen.getByRole("button", { name: `Codex · ${t("ui.switchNext")}` }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the preview target is shown with the next chip even when another backup has more headroom", async () => {
+  call.mockImplementation((cmd: string, args?: { service: string }) =>
+    Promise.resolve(cmd === "preview_automation" && args?.service === "claude" ? nextPreview : undefined));
+  snapshot = { takenAt: 1, accounts: [
+    acct({ service: "claude", key: "active", active: true, email: "act@x.com" }),
+    acct({ service: "claude", key: "roomy", email: "roomy@x.com", headroom: 90 }),
+    acct({ service: "claude", key: "next", email: "next@x.com", headroom: 10 }),
+  ] };
+  render(<Popup initial={defaultGeneralView} />);
+  const row = await screen.findByTestId("prow-next");
+  expect(within(row).getByText(t("popup.nextChip"))).toBeTruthy();
+  expect(screen.queryByText(t("ui.nextAccount", { name: "next@x.com" }))).toBeNull();
 });

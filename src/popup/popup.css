@@ -15,6 +15,8 @@ body:has(.popup) { background: var(--footer); }
 .popup-service-header h2 { margin: 0 auto 0 0; font-size: 14px; font-weight: 600; }
 .popup-service-header .provider-badge { width: 22px; height: 22px; }
 .popup-service-header h2 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.popup-next.warn-t { color: var(--warn); font-weight: 600; white-space: normal; overflow: visible; }
+.popup-next { margin: 0; padding: 0 5px 3px 34px; font-size: 12px; line-height: 1.2; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popup .popup-next-button { flex: none; min-height: 26px; padding-block: 0; padding-inline: 12px; font-size: 12px; white-space: nowrap; font-weight: 500; background: transparent; }
 .prow { padding: 5px 7px; border: 1px solid transparent; border-radius: 8px; min-height: 50px; }
 .prow[data-active=true] { background: var(--card); border-color: var(--line); }

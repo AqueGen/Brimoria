@@ -193,7 +193,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
             const nextName = next && (next.provider?.alias ?? next.email);
             const noReadyLine = noReady(rows, takenAt);
             const first = active ?? bestRow ?? rows[0];
-            const second = (active && bestRow) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
+            const second = (active && (next ?? bestRow)) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
             const shown = !compact && second ? [first, second] : [first];
             const rest = rows.filter(a => !shown.includes(a));
             const blocked = rest.filter(a => a.blocked).length;
@@ -202,11 +202,12 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
               <header className="popup-service-header">
                 <span className="provider-badge" style={{ background: `var(--${service})` }}>{service === "claude" ? "C" : "X"}</span>
                 <h2>{serviceName(service)}</h2>
-                <button className="btn small popup-next-button" disabled={!next || pending !== null} title={nextName ? t("ui.switchTo", { name: nextName }) : preview && !stale ? noReadyLine.text : t("ui.switchNext")}
+                <button className="btn small popup-next-button" disabled={!next || pending !== null} title={nextName ? t("ui.switchTo", { name: nextName }) : t("ui.switchNext")}
                   aria-label={`${serviceName(service)} · ${nextName ? t("ui.switchTo", { name: nextName }) : t("ui.switchNext")}`} onClick={() => next && switchTo(next)}>
                   {next && pending === `${service}:row:${next.key}` ? t("popup.switching") : t("ui.switch")}
                 </button>
               </header>
+              {!nextName && preview && !stale && <p className={`popup-next${noReadyLine.limit ? " warn-t" : ""}`} title={noReadyLine.text}>{noReadyLine.text}</p>}
               {shown.map(a => <Row key={`${a.service}:${a.key}:${a.saved}`} a={a} takenAt={snapshot.takenAt} locked={pending !== null} pending={pending === `${a.service}:row:${a.key}`} next={a === next} onSwitch={() => switchTo(a)} />)}
               {rest.length > 0 && <div className="popup-summary">
                 {blocked > 0 && <span className="chip crit-t">{t("ui.popupBlocked", { n: blocked })}</span>}
