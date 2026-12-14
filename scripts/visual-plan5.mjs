@@ -297,7 +297,9 @@ try {
       const advanced = main.locator(".settings-card:has(.model-overrides)");
       await advanced.evaluate(element => element.scrollIntoView({ block: "start" }));
       if (await advanced.locator(".settings-section-header").count() !== 1 ||
-          await advanced.locator(".settings-section-header button").count() !== 1) failures.push("Advanced card needs one title and one section reset");
+          await advanced.locator(".settings-section-header button").count() !== 1 ||
+          !await advanced.locator(".settings-section-header h2").isVisible() ||
+          !await advanced.locator(".settings-section-header button").isVisible()) failures.push("Advanced card needs one visible title and one visible section reset");
       await shot("settings-switching-advanced");
       await main.locator(".settings-header button").last().click();
       await main.locator('.decision-preview[data-ready="true"]').waitFor();
