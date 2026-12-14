@@ -289,8 +289,8 @@ function ServiceSettings({ service, alerts, accounts, locked, mutation, masked, 
       </div>, "", strategyLabel(defaults.strategy), strategyLabel(effective.strategy))}
       {numeric("approachingThreshold")}
     </section>
-    <details className="settings-card advanced-settings">
-      <summary>{t("ui.advanced")} <span className="quiet">{t("ui.advancedHint")}</span></summary>
+    <section className="settings-card">
+      {sectionHeader(t("ui.advanced"), advancedKeys)}
       {effective.strategy !== "in-order" && select("primary", primaryId, <>{!primaryAccounts.some(a => a.provider?.id === primaryId) && primaryId && <option value={primaryId} disabled>{primaryLabel(primaryId)}</option>}<option value="">{t("setting.none")}</option>{primaryAccounts.map(a => <option key={a.provider!.id} value={a.provider!.id!} disabled={a.disabled}>{primaryLabel(a.provider!.id!)}</option>)}</>, primaryLabel, value => value ? { service, accountId: value } : null, "")}
       {select("windows", effective.windows, options(["both", "5h", "weekly"], ["both", "5h", "weekly"].map(windowLabel)), windowLabel, value => value as Policy["windows"], defaults.windows)}
       {fieldForm("models", modelControls, "", modelLabel(defaults.models.mode), savedModel || modelLabel(effective.models.mode))}
@@ -311,8 +311,7 @@ function ServiceSettings({ service, alerts, accounts, locked, mutation, masked, 
           <button className="btn small pri" disabled={fieldDisabled || !validModelThreshold}>{t("setting.modelAdd")}</button>
         </form>
       </div>
-      <div className="advanced-reset"><button className="btn small" type="button" disabled={fieldDisabled} onClick={() => resetFields(advancedKeys)}>{t("ui.resetAdvanced")}</button></div>
-    </details>
+    </section>
     </>}
     {alerts && <section className="settings-card">
       {sectionHeader(t("nav.alerts"), ["approachingThreshold", "weeklyWarning", "weeklyWarningHours", "weeklyWarningUnused"])}

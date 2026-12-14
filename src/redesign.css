@@ -202,9 +202,6 @@
 .text-button { background: none; border: 0; color: var(--sub); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; padding: 3px 0; }
 .text-button:hover { color: var(--fg); }
 .text-button:disabled { opacity: .55; cursor: default; }
-.advanced-settings > summary { padding: 10px 14px; font-weight: 600; cursor: pointer; }
-.advanced-settings > summary .quiet { margin-inline-start: 6px; font-weight: 400; }
-.advanced-reset { padding: 4px 14px 12px; }
 .redesign .decision-preview { border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--line)); margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; }
 .decision-preview .page-heading { margin-bottom: 2px; gap: 6px 12px; }
 .decision-preview .page-heading h2 { flex: 1 1 14rem; }
