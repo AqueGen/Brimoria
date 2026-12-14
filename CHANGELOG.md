@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/AqueGen/Brimoria/compare/v0.1.0...v0.2.0) (2026-12-14)
+
+
+### Features
+
+* adaptive limit check interval for any plan size ([#9](https://github.com/AqueGen/Brimoria/issues/9)) ([75c188e](https://github.com/AqueGen/Brimoria/commit/75c188ef00d91e1122f25a5de0eafb8f92089b3d))
+* show all switching settings at once ([#8](https://github.com/AqueGen/Brimoria/issues/8)) ([57eff4d](https://github.com/AqueGen/Brimoria/commit/57eff4d73ffc81ee542551e2753c1ddad0a876f7))
+
+
+### Bug Fixes
+
+* compact tray popup and tray menu above the taskbar ([#6](https://github.com/AqueGen/Brimoria/issues/6)) ([fb872ae](https://github.com/AqueGen/Brimoria/commit/fb872aef0d994e51a3704f4896279785b74a54a7))
+* less noise - manual switch on unreadable limits, 5 min checks, one-time Codex restart notice ([#3](https://github.com/AqueGen/Brimoria/issues/3)) ([efe14da](https://github.com/AqueGen/Brimoria/commit/efe14da5d64c9d0b07486ac092cb9f3c47653773))
+* tray shows the switch target without an active account and wraps the no-ready line ([#7](https://github.com/AqueGen/Brimoria/issues/7)) ([e47cdce](https://github.com/AqueGen/Brimoria/commit/e47cdce8eb5364f71b40f140921ff48c97759e02))
+
 ## 0.1.0 (2026-12-05)
 
 
