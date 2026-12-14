@@ -143,7 +143,7 @@ test("other errors show only the text", () => {
   renderTable([acct({ error: "codex not found" })]);
   const message = "Codex not found - install the Codex CLI";
   expect(screen.getByText(message).getAttribute("title")).toBe(message);
-  expect((screen.getByRole("button", { name: "Switch" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Switch" }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
 });
 

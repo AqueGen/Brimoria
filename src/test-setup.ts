@@ -5,4 +5,5 @@ import { setLang } from "./i18n";
 afterEach(() => {
   cleanup();
   setLang("en");
+  localStorage.clear();
 });

@@ -95,7 +95,7 @@ impl Default for Policy {
             five_hour_threshold: None,
             weekly_threshold: None,
             model_thresholds: BTreeMap::new(),
-            cadence_seconds: 60,
+            cadence_seconds: 300,
             cooldown_seconds: 300,
             hysteresis: 10.0,
             failure_count: 3,

@@ -9,9 +9,14 @@ const limited = (health: string, usage: unknown) => ({
     request: { operation: "usage", source: "oauth_usage", timestamp: NOW, outcome: "rate_limited", status: 429, last_success: null, retry_at: NOW + 60 } },
 }) as unknown as AccountView;
 
-test("a first-read 429 with no usage keeps the account unusable", () => {
+test("a first-read 429 with no usage still allows a manual switch", () => {
   const h = accountHealth(limited("unavailable", null), NOW);
   expect(h.rateLimited).toBe(true);
+  expect(h.unusable).toBe(false);
+});
+
+test("an account that needs sign-in cannot be switched to", () => {
+  const h = accountHealth({ ...limited("needs_login", null), error: "needs login" } as AccountView, NOW);
   expect(h.unusable).toBe(true);
 });
 
