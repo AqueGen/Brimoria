@@ -43,7 +43,7 @@ function resetsText(a: AccountView) {
   return five?.resetsAt === back ? t("popup.resetsAt", { time: hhmm(back) }) : t("popup.resetsOn", { date: dayMonth(back) });
 }
 
-function Row({ a, takenAt, locked, pending, onSwitch }: { a: AccountView; takenAt: number; locked: boolean; pending: boolean; onSwitch: () => void }) {
+function Row({ a, takenAt, locked, pending, next, onSwitch }: { a: AccountView; takenAt: number; locked: boolean; pending: boolean; next: boolean; onSwitch: () => void }) {
   const health = accountHealth(a, takenAt);
   const clickable = !a.active && !a.disabled && !health.unusable && !locked;
   const resets = health.showUsage && !health.stale ? resetsText(a) : null;
@@ -79,6 +79,7 @@ function Row({ a, takenAt, locked, pending, onSwitch }: { a: AccountView; takenA
           </span>
         )}
         {a.plan && <span className="chip">{a.plan}</span>}
+        {next && <span className="chip act-t">{t("popup.nextChip")}</span>}
         {pending && <span className="tag">{t("popup.switching")}</span>}
       </span>
       {health.showUsage && <span className={`psub${health.stale ? " stale" : ""}`} title={models || undefined}>
@@ -192,7 +193,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
             const nextName = next && (next.provider?.alias ?? next.email);
             const noReadyLine = noReady(rows, takenAt);
             const first = active ?? bestRow ?? rows[0];
-            const second = (active && bestRow) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
+            const second = (active && (next ?? bestRow)) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
             const shown = !compact && second ? [first, second] : [first];
             const rest = rows.filter(a => !shown.includes(a));
             const blocked = rest.filter(a => a.blocked).length;
@@ -206,9 +207,8 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
                   {next && pending === `${service}:row:${next.key}` ? t("popup.switching") : t("ui.switch")}
                 </button>
               </header>
-              {nextName ? <p className="popup-next" title={nextName}>{t("ui.nextAccount", { name: nextName })}</p>
-                : preview && !stale && <p className={`popup-next${noReadyLine.limit ? " warn-t" : ""}`} title={noReadyLine.text}>{noReadyLine.text}</p>}
-              {shown.map(a => <Row key={`${a.service}:${a.key}:${a.saved}`} a={a} takenAt={snapshot.takenAt} locked={pending !== null} pending={pending === `${a.service}:row:${a.key}`} onSwitch={() => switchTo(a)} />)}
+              {!nextName && preview && !stale && <p className={`popup-next${noReadyLine.limit ? " warn-t" : ""}`} title={noReadyLine.text}>{noReadyLine.text}</p>}
+              {shown.map(a => <Row key={`${a.service}:${a.key}:${a.saved}`} a={a} takenAt={snapshot.takenAt} locked={pending !== null} pending={pending === `${a.service}:row:${a.key}`} next={a === next} onSwitch={() => switchTo(a)} />)}
               {rest.length > 0 && <div className="popup-summary">
                 {blocked > 0 && <span className="chip crit-t">{t("ui.popupBlocked", { n: blocked })}</span>}
                 {signIn > 0 && <span className="chip crit-t">{t("ui.popupSignIn", { n: signIn })}</span>}

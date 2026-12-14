@@ -166,6 +166,7 @@ export const ru: Dict = {
     other: "Доступно {n} сброса, ближайший истекает {date}",
   },
   "popup.emptyTitle": "Аккаунтов пока нет",
+  "popup.nextChip": "дальше",
   "popup.notSaved": "не сохранён",
   "popup.notSavedHint": "Этот вход ещё не сохранён - откройте Brimoria, чтобы сохранить",
   "popup.switching": "переключаем...",

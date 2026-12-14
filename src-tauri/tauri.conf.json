@@ -26,7 +26,7 @@
         "url": "popup.html",
         "title": "Brimoria",
         "width": 320,
-        "height": 420,
+        "height": 480,
         "decorations": false,
         "visible": false,
         "skipTaskbar": true,
