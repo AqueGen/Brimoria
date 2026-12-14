@@ -152,6 +152,7 @@ export const en = {
     other: "{n} resets available, next expires {date}",
   },
   "popup.emptyTitle": "No accounts yet",
+  "popup.nextChip": "next",
   "popup.notSaved": "not saved",
   "popup.notSavedHint": "This login is not saved yet - open Brimoria to save it",
   "popup.switching": "switching...",

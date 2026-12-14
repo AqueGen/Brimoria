@@ -236,7 +236,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let refresh = MenuItem::with_id(app, "refresh", tr(lang, "refresh"), app.try_state::<AppState>().is_some(), None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", tr(lang, "quit"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &refresh, &quit])?;
-    TrayIconBuilder::with_id(TRAY_ID)
+    let builder = TrayIconBuilder::with_id(TRAY_ID);
+    // tray-icon aligns the automatic menu's bottom to the cursor, which sits on the taskbar, so the last item can end up under it; show_menu aligns to the icon's top edge.
+    #[cfg(windows)]
+    let builder = builder.show_menu_on_right_click(false);
+    builder
         .icon(icon(TrayState::Idle))
         .tooltip(tr(lang, "no_active"))
         .menu(&menu)
@@ -253,8 +257,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             tauri_plugin_positioner::on_tray_event(tray.app_handle(), &event);
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                toggle_popup(tray.app_handle());
+            match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => toggle_popup(tray.app_handle()),
+                #[cfg(windows)]
+                TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, .. } => {
+                    let _ = tray.show_menu();
+                }
+                _ => {}
             }
         })
         .build(app)?;

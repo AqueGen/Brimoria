@@ -192,7 +192,8 @@ test("Switch to next uses the preview's next account and locks the sections unti
       : cmd === "switch_account" ? new Promise(resolve => { settle = resolve; }) : Promise.resolve(undefined));
   snapshot = { takenAt: 1, accounts: [acct({ service: "claude", key: "active", active: true, email: "act@x.com" }), acct({ service: "claude", key: "next", email: "next@x.com" }), acct()] };
   render(<Popup initial={defaultGeneralView} />);
-  expect(await screen.findByText(t("ui.nextAccount", { name: "next@x.com" }))).toBeTruthy();
+  expect(await screen.findByText(t("popup.nextChip"))).toBeTruthy();
+  expect(screen.queryByText(t("ui.nextAccount", { name: "next@x.com" }))).toBeNull();
   const next = screen.getByRole("button", { name: `Claude Code · ${t("ui.switchTo", { name: "next@x.com" })}` });
   next.focus();
   await userEvent.keyboard("{Enter}");

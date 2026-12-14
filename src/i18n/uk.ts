@@ -166,6 +166,7 @@ export const uk: Dict = {
     other: "Доступно {n} скидання, найближче спливає {date}",
   },
   "popup.emptyTitle": "Акаунтів ще немає",
+  "popup.nextChip": "далі",
   "popup.notSaved": "не збережено",
   "popup.notSavedHint": "Цей вхід ще не збережено - відкрийте Brimoria, щоб зберегти",
   "popup.switching": "перемикаємо...",
