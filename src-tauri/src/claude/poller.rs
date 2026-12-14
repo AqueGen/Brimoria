@@ -79,8 +79,8 @@ impl Cache {
     }
 }
 // Usage endpoint budget measured by ccswap 1.2.0 (poll_policy.py): about 28-30 reads per trailing hour per identity.
-const ACTIVE_READ_S: i64 = 180;
-const INACTIVE_READ_S: i64 = 600;
+const ACTIVE_READ_S: i64 = 300;
+const INACTIVE_READ_S: i64 = 1800;
 const MANUAL_READ_S: i64 = 60;
 const LIMITED_FLOOR_S: i64 = 360;
 const LIMITED_CAP_S: i64 = 1800;
