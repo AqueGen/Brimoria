@@ -314,7 +314,6 @@ test("In list order is the first strategy option and hides the preferred account
   const group = await screen.findByRole("group", { name: t("setting.strategy") });
   expect(within(group).getAllByRole("button")[0].textContent).toBe(t("strategy.in-order"));
   expect(within(group).getAllByRole("button")[0].getAttribute("aria-pressed")).toBe("true");
-  await userEvent.click(screen.getByText(t("ui.advanced"), { selector: "summary" }));
   expect(screen.queryByLabelText(t("setting.primary"))).toBeNull();
 });
 
@@ -331,7 +330,6 @@ test("settings keep the latest saved values when a primary account edit conflict
   });
   render(<App />);
   await switching();
-  await userEvent.click(await screen.findByText(t("ui.advanced"), { selector: "summary" }));
   const primary = await screen.findByLabelText(t("setting.primary")) as HTMLSelectElement;
   await userEvent.selectOptions(primary, accountId);
   expect(call).toHaveBeenCalledWith("update_automation_settings", { service: "codex", revision: 0, change: {op: "set", key: "primary", value: { service: "codex", accountId }} });
@@ -358,7 +356,6 @@ test("damaged settings can be reset and out-of-range input is rejected on commit
   await userEvent.click(screen.getByRole("button", { name: "Reset this service to defaults" }));
   await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(await screen.findByText("Settings saved.")).toBeTruthy();
-  await userEvent.click(screen.getByText(t("ui.advanced"), { selector: "summary" }));
   const input = screen.getByLabelText(t("setting.cadenceSeconds"));
   await userEvent.clear(input);
   await userEvent.type(input, "2");
@@ -434,7 +431,6 @@ test.each(["en", "uk", "ru"] as const)("settings help shows defaults and provide
   for (const service of ["Codex", "Claude Code"]) {
     if (service === "Claude Code") await userEvent.click(screen.getByRole("button", { name: service, exact: true }));
     await screen.findByLabelText(t("setting.autoSwitch"));
-    await userEvent.click(screen.getByText(t("ui.advanced"), { selector: "summary" }));
     const settings = screen.getByRole("region", { name: t("setting.title") });
     const reminderLabels = ["approachingThreshold", "weeklyWarning", "weeklyWarningHours", "weeklyWarningUnused"] as const;
     const reminders = reminderLabels.map(key => t("help.about", { setting: t(`setting.${key}`) }));
