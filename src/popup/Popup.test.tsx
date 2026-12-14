@@ -366,3 +366,17 @@ test("the preview target is shown with the next chip even when another backup ha
   expect(within(row).getByText(t("popup.nextChip"))).toBeTruthy();
   expect(screen.queryByText(t("ui.nextAccount", { name: "next@x.com" }))).toBeNull();
 });
+
+test("without an active account the preview target still gets a visible row", async () => {
+  call.mockImplementation((cmd: string, args?: { service: string }) =>
+    Promise.resolve(cmd === "preview_automation" && args?.service === "claude" ? nextPreview : undefined));
+  snapshot = { takenAt: 1, accounts: [
+    acct({ service: "claude", key: "roomy", email: "roomy@x.com", headroom: 90 }),
+    acct({ service: "claude", key: "middle", email: "middle@x.com", headroom: 50 }),
+    acct({ service: "claude", key: "next", email: "next@x.com", headroom: 10 }),
+  ] };
+  render(<Popup initial={defaultGeneralView} />);
+  const row = await screen.findByTestId("prow-next");
+  expect(within(row).getByText(t("popup.nextChip"))).toBeTruthy();
+  expect(screen.queryByTestId("prow-middle")).toBeNull();
+});

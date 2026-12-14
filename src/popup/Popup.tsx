@@ -193,7 +193,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
             const nextName = next && (next.provider?.alias ?? next.email);
             const noReadyLine = noReady(rows, takenAt);
             const first = active ?? bestRow ?? rows[0];
-            const second = (active && (next ?? bestRow)) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
+            const second = (next && next !== first ? next : undefined) || (active && bestRow) || candidates.find(a => a !== first) || (rows.length <= 2 ? rows.find(a => a !== first) : undefined);
             const shown = !compact && second ? [first, second] : [first];
             const rest = rows.filter(a => !shown.includes(a));
             const blocked = rest.filter(a => a.blocked).length;
