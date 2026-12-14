@@ -294,11 +294,10 @@ try {
       });
       await main.mouse.click(...away);
       await main.locator(".setting-popover").waitFor({ state: "hidden" });
-      await main.locator(".advanced-settings summary").click();
-      await main.locator(".advanced-settings summary").evaluate(element => element.scrollIntoView({ block: "start" }));
-      if (await main.locator(".advanced-settings > summary").count() !== 1 ||
-          await main.locator(".advanced-settings .advanced-reset button").count() !== 1 ||
-          await main.locator(".advanced-settings .settings-section-header").count()) failures.push("Duplicate Advanced title or section reset");
+      const advanced = main.locator(".settings-card:has(.model-overrides)");
+      await advanced.evaluate(element => element.scrollIntoView({ block: "start" }));
+      if (await advanced.locator(".settings-section-header").count() !== 1 ||
+          await advanced.locator(".settings-section-header button").count() !== 1) failures.push("Advanced card needs one title and one section reset");
       await shot("settings-switching-advanced");
       await main.locator(".settings-header button").last().click();
       await main.locator('.decision-preview[data-ready="true"]').waitFor();
