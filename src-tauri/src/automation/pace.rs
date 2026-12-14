@@ -3,6 +3,15 @@ use crate::poller::AccountView;
 
 pub const MIN_WAIT_S: u64 = 60;
 
+/// Claude rows carry a verified identity; an unverified Claude row gives no baseline. Codex rows are keyed by their email.
+fn owner(account: &AccountView) -> Option<String> {
+    if account.service != crate::domain::Service::Claude {
+        return Some(account.email.clone());
+    }
+    account.provider.as_ref()?.identity.as_ref()
+        .map(|identity| format!("{}/{}", identity.account_uuid, identity.organization_uuid))
+}
+
 #[derive(Default)]
 pub struct Pace {
     last: Option<(String, String, i64, Vec<LimitWindow>)>,
@@ -11,14 +20,14 @@ pub struct Pace {
 
 impl Pace {
     pub fn observe(&mut self, active: Option<&AccountView>, threshold: impl Fn(&str) -> Option<f64>) {
-        let Some(account) = active.filter(|a| a.updated_at > 0) else {
+        let Some((account, owner)) = active.filter(|a| a.updated_at > 0).and_then(|a| Some((a, owner(a)?))) else {
             self.last = None;
             self.wait = None;
             return;
         };
         match &self.last {
-            Some((key, email, at, _)) if *key == account.key && *email == account.email && account.updated_at <= *at => return,
-            Some((key, email, at, windows)) if *key == account.key && *email == account.email => {
+            Some((key, known, at, _)) if *key == account.key && *known == owner && account.updated_at <= *at => return,
+            Some((key, known, at, windows)) if *key == account.key && *known == owner => {
                 let elapsed = (account.updated_at - at) as f64;
                 self.wait = account.windows.iter().filter_map(|window| {
                     let limit = threshold(&window.kind)?;
@@ -29,7 +38,7 @@ impl Pace {
             }
             _ => self.wait = None,
         }
-        self.last = Some((account.key.clone(), account.email.clone(), account.updated_at, account.windows.clone()));
+        self.last = Some((account.key.clone(), owner, account.updated_at, account.windows.clone()));
     }
 
     /// The adaptive step, when usage is growing, never shorter than `floor`.
@@ -39,9 +48,7 @@ impl Pace {
 
     /// Seconds until the next check, counted from the last reading so an early wake does not push it back.
     pub fn wait(&self, cadence: u64, floor: u64, now: i64) -> u64 {
-        let Some(step) = self.step(floor.min(cadence)).map(|step| step.min(cadence)) else {
-            return cadence;
-        };
+        let step = self.step(floor.min(cadence)).map_or(cadence, |step| step.min(cadence));
         let due = self.last.as_ref().map_or(now, |(_, _, at, _)| at + step as i64);
         if due > now { (due - now) as u64 } else { step }
     }
@@ -125,6 +132,9 @@ mod tests {
         assert_eq!(pace.wait(300, MIN_WAIT_S, 1_115), 5, "a manual wake 55 s after the reading still checks at 60 s");
         assert_eq!(pace.wait(300, MIN_WAIT_S, 1_200), 60, "past due without a new reading waits a full step");
         assert_eq!(pace.wait(300, 120, 1_060), 120, "Claude keeps its request budget floor");
+        let mut flat = Pace::default();
+        flat.observe(Some(&active(1_000, 40.0, 10.0)), |_| Some(90.0));
+        assert_eq!(flat.wait(150, 120, 1_100), 50, "flat usage also counts from the last reading");
     }
 
     #[test]
@@ -135,6 +145,32 @@ mod tests {
         other.email = "b@x.test".into();
         pace.observe(Some(&other), |_| Some(90.0));
         assert_eq!(pace.step(MIN_WAIT_S), None);
+    }
+
+    #[test]
+    fn claude_rows_are_keyed_by_verified_owner_and_organization() {
+        let claude = |at: i64, used: f64, org: Option<&str>| {
+            let mut view = active(at, used, 10.0);
+            view.service = Service::Claude;
+            view.key = "claude:live".into();
+            view.provider = Some(crate::poller::ProviderMetadata {
+                identity: org.map(|org| crate::claude::credentials::ClaudeIdentity {
+                    account_uuid: "u".into(), organization_uuid: org.into(), email: Some("a@x.test".into()), subscription: None,
+                }),
+                id: None, alias: None, usage: None, health: crate::claude::http::Health::Fresh, request: None, refresh: None,
+                quota_state: crate::automation::observation::QuotaState::Unknown, verified: true, available_credit_count: None,
+                quota_observed: true, credits_associated: false, fresh_for: 0,
+            });
+            view
+        };
+        let mut pace = Pace::default();
+        pace.observe(Some(&claude(1_000, 10.0, Some("org-a"))), |_| Some(90.0));
+        pace.observe(Some(&claude(1_300, 60.0, Some("org-b"))), |_| Some(90.0));
+        assert_eq!(pace.step(MIN_WAIT_S), None, "another organization with the same email starts over");
+        pace.observe(Some(&claude(1_600, 70.0, Some("org-b"))), |_| Some(90.0));
+        assert_eq!(pace.step(MIN_WAIT_S), Some(200), "10% per 5 min, 20% left: a third of 10 min");
+        pace.observe(Some(&claude(1_900, 80.0, None)), |_| Some(90.0));
+        assert_eq!(pace.step(MIN_WAIT_S), None, "an unverified owner gives no baseline");
     }
 
     #[test]

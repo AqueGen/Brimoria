@@ -1497,6 +1497,9 @@ mod tests {
         assert_eq!(reads(), 2);
         p.poll_once(400).await.unwrap();
         assert_eq!(reads(), 3, "a long pace never stretches the active read interval past its default");
+        p.active_wait = 150;
+        p.poll_once(550).await.unwrap();
+        assert_eq!(reads(), 4, "a 150 s check interval reads on each wake");
     }
     #[tokio::test]
     async fn ten_one_minute_ticks_stay_inside_the_usage_budget() {

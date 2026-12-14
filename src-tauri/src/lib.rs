@@ -103,7 +103,7 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
                 let Some(worker) = &state.claude_poller else { return };
                 let mut worker = worker.lock().await;
                 worker.manual |= state.claude_manual.swap(false, Ordering::SeqCst);
-                worker.active_wait = pace.step(claude::poller::ACTIVE_READ_MIN_S as u64).map_or(i64::MAX, |step| step as i64);
+                worker.active_wait = pace.step(claude::poller::ACTIVE_READ_MIN_S as u64).unwrap_or(policy.effective.cadence_seconds) as i64;
                 let snapshot = if current() { worker.poll_with_policy(now, &policy).await } else { None };
                 let _gate = worker.accounts.coordinator.gate.lock().await;
                 let accepted = snapshot
