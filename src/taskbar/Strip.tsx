@@ -3,7 +3,9 @@ import { call } from "../state/tauri";
 import { t } from "../i18n";
 import { hhmm } from "../components/format";
 
-type Provider = { name: string; pct: number | null; severity: "ok" | "warn" | "crit" | "idle"; resetsAt: number | null };
+type Severity = "ok" | "warn" | "crit" | "idle";
+type Window = { pct: number; severity: Severity; resetsAt: number | null };
+type Provider = { name: string; severity: Severity; windows: Window[] };
 type View = { providers: Provider[]; theme: "light" | "dark" };
 
 function resetText(at: number, now: number) {
@@ -59,12 +61,29 @@ export function Strip() {
     document.documentElement.style.colorScheme = theme;
   }, [view?.theme]);
 
-  const cells = (view?.providers ?? []).map((p) => (
-    <div className="p" key={p.name}>
-      <span className={`${p.severity}-t`}>{`${p.name} ${p.pct == null ? "—" : `${p.pct}%`}`}</span>
-      <span className="r">{p.resetsAt != null ? resetText(p.resetsAt, now) : "\u00a0"}</span>
-    </div>
-  ));
+  const cells = (view?.providers ?? []).map((p) => {
+    const resets = p.windows.some((w) => w.resetsAt != null)
+      ? p.windows.map((w) => (w.resetsAt != null ? resetText(w.resetsAt, now) : "—")).join(" · ")
+      : "\u00a0";
+    return (
+      <div className="p" key={p.name}>
+        {p.windows.length ? (
+          <span>
+            {`${p.name} `}
+            {p.windows.map((w, i) => (
+              <span key={i}>
+                {i > 0 && " · "}
+                <span className={`${w.severity}-t`}>{`${w.pct}%`}</span>
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className={`${p.severity}-t`}>{`${p.name} —`}</span>
+        )}
+        <span className="r">{resets}</span>
+      </div>
+    );
+  });
 
   if (!view) return null;
   return (
