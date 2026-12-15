@@ -72,7 +72,7 @@ fn status_key(s: &AccountStatus) -> (u8, f64) {
         AccountStatus::Alert => (4, 0.0),
         AccountStatus::Idle => (0, 0.0),
         AccountStatus::Value { pct, .. } => (
-            match severity(pct, false) {
+            match severity(pct.round(), false) {
                 Severity::Ok => 1,
                 Severity::Warn => 2,
                 Severity::Crit => 3,
@@ -93,7 +93,7 @@ pub(crate) fn tray_face(snap: &Snapshot) -> TrayFace {
         None | Some(AccountStatus::Idle) => TrayFace::Mark(TrayState::Idle),
         Some(AccountStatus::Alert) => TrayFace::Mark(TrayState::Crit),
         Some(AccountStatus::Value { pct, .. }) => {
-            let state = match severity(pct, false) {
+            let state = match severity(pct.round(), false) {
                 Severity::Ok => TrayState::Ok,
                 Severity::Warn => TrayState::Warn,
                 Severity::Crit => TrayState::Crit,
@@ -594,6 +594,37 @@ mod tests {
         );
         assert_eq!(tray_tooltip(&snap(vec![]), Lang::Uk), "Brimoria - Codex: немає активного акаунта");
         assert_eq!(tray_tooltip(&snap(vec![]), Lang::Ru), "Brimoria - Codex: нет активного аккаунта");
+    }
+
+    #[test]
+    fn rounded_value_decides_colour() {
+        assert_eq!(tray_face(&snap(vec![acct(true, 69.6, 1.0, false, None)])), TrayFace::Digits(70, TrayState::Warn));
+        assert_eq!(tray_face(&snap(vec![acct(true, 89.5, 1.0, false, None)])), TrayFace::Digits(90, TrayState::Crit));
+    }
+
+    #[test]
+    fn masked_tooltip_omits_identity_and_raw_error() {
+        let row = acct(true, 40.0, 10.0, false, Some("identity-sentinel"));
+        let tooltip = presented_tooltip(&snap(vec![row]), Lang::Uk, true);
+        assert!(tooltip.contains("Акаунт"));
+        assert!(!tooltip.contains("a@x.com"));
+        assert!(!tooltip.contains("identity-sentinel"));
+    }
+
+    #[test]
+    fn long_tooltip_is_cut_on_a_char_boundary() {
+        let long = "ошибка ".repeat(40);
+        let t = tray_tooltip(&snap(vec![acct(true, 1.0, 1.0, false, Some(&long))]), Lang::En);
+        assert_eq!(t.chars().count(), 127);
+        assert!(t.ends_with("..."));
+    }
+
+    #[test]
+    fn tooltip_counts_utf16_units_and_keeps_surrogate_pairs() {
+        let long = "😀".repeat(100);
+        let t = tray_tooltip(&snap(vec![acct(true, 1.0, 1.0, false, Some(&long))]), Lang::En);
+        assert!(t.encode_utf16().count() <= 127);
+        assert!(t.ends_with("😀..."));
     }
 
     #[test]
