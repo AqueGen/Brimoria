@@ -198,12 +198,16 @@ where
     }
 }
 
-fn colour(s: TrayState) -> [u8; 3] {
-    match s {
-        TrayState::Ok => [0x22, 0xc5, 0x5e],
-        TrayState::Warn => [0xf5, 0x9e, 0x0b],
-        TrayState::Crit => [0xef, 0x44, 0x44],
-        TrayState::Idle => [0x94, 0xa3, 0xb8],
+fn colour(s: TrayState, light: bool) -> [u8; 3] {
+    match (s, light) {
+        (TrayState::Ok, false) => [0x22, 0xc5, 0x5e],
+        (TrayState::Warn, false) => [0xf5, 0x9e, 0x0b],
+        (TrayState::Crit, false) => [0xef, 0x44, 0x44],
+        (TrayState::Idle, false) => [0x94, 0xa3, 0xb8],
+        (TrayState::Ok, true) => [0x18, 0x73, 0x3b],
+        (TrayState::Warn, true) => [0x88, 0x52, 0x04],
+        (TrayState::Crit, true) => [0xaa, 0x25, 0x1f],
+        (TrayState::Idle, true) => [0x64, 0x74, 0x8b],
     }
 }
 
@@ -247,11 +251,11 @@ fn in_digits(n: u8, x: u32, y: u32) -> bool {
     col < 3 && DIGITS[glyphs[glyph as usize] as usize][cy as usize] >> (2 - col) & 1 == 1
 }
 
-fn pixels_for(face: TrayFace) -> Vec<u8> {
+fn pixels_for(face: TrayFace, light: bool) -> Vec<u8> {
     let state = match face {
         TrayFace::Mark(s) | TrayFace::Digits(_, s) => s,
     };
-    let [r, g, b] = colour(state);
+    let [r, g, b] = colour(state, light);
     let mut px = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -265,13 +269,13 @@ fn pixels_for(face: TrayFace) -> Vec<u8> {
     px
 }
 
-fn icon_for(face: TrayFace) -> Image<'static> {
-    Image::new_owned(pixels_for(face), SIZE, SIZE)
+fn icon_for(face: TrayFace, light: bool) -> Image<'static> {
+    Image::new_owned(pixels_for(face, light), SIZE, SIZE)
 }
 
 pub fn update(app: &AppHandle, snap: &Snapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_icon(Some(icon_for(tray_face(snap))));
+        let _ = tray.set_icon(Some(icon_for(tray_face(snap), crate::taskbar_strip::light_taskbar())));
         let (lang, mask) = presentation(app);
         let _ = tray.set_tooltip(Some(presented_tooltip(snap, lang, mask)));
     }
@@ -393,7 +397,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(windows)]
     let builder = builder.show_menu_on_right_click(false);
     builder
-        .icon(icon_for(TrayFace::Mark(TrayState::Idle)))
+        .icon(icon_for(TrayFace::Mark(TrayState::Idle), crate::taskbar_strip::light_taskbar()))
         .tooltip(tr(lang, "no_active"))
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -540,10 +544,19 @@ mod tests {
     }
 
     #[test]
+    fn light_system_theme_uses_light_variants() {
+        assert_eq!(colour(TrayState::Ok, true), [0x18, 0x73, 0x3b]);
+        assert_eq!(colour(TrayState::Warn, true), [0x88, 0x52, 0x04]);
+        assert_eq!(colour(TrayState::Crit, true), [0xaa, 0x25, 0x1f]);
+        assert_eq!(colour(TrayState::Idle, true), [0x64, 0x74, 0x8b]);
+        assert_eq!(colour(TrayState::Warn, false), [0xf5, 0x9e, 0x0b]);
+    }
+
+    #[test]
     fn digits_render() {
         let face = TrayFace::Digits(42, TrayState::Warn);
-        let px = pixels_for(face);
-        assert_eq!(icon_for(face).rgba().len(), 32 * 32 * 4);
+        let px = pixels_for(face, false);
+        assert_eq!(icon_for(face, false).rgba().len(), 32 * 32 * 4);
         let (mut left, mut right) = (false, false);
         for (i, p) in px.chunks(4).enumerate() {
             if p[3] != 0 {
