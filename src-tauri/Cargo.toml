@@ -1,6 +1,6 @@
 [package]
 name = "brimoria"
-version = "0.2.0"
+version = "0.3.0"
 description = "Brimoria - AI agent account switcher"
 authors = ["AqueGen"]
 license = "MIT"

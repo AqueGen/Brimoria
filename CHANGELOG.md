@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/AqueGen/Brimoria/compare/v0.2.0...v0.3.0) (2026-12-15)
+
+
+### Features
+
+* show the current limit in the tray icon and on the taskbar ([#10](https://github.com/AqueGen/Brimoria/issues/10)) ([5a1c8be](https://github.com/AqueGen/Brimoria/commit/5a1c8be5d1dae7f40aeefe97434433c6a1a8947e))
+* taskbar strip shows the 5h and weekly limit of each provider ([#12](https://github.com/AqueGen/Brimoria/issues/12)) ([efe454d](https://github.com/AqueGen/Brimoria/commit/efe454d35bb810fafcc47b26e25ca1c12b6bc998))
+
 ## [0.2.0](https://github.com/AqueGen/Brimoria/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 
