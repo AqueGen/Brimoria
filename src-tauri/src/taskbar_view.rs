@@ -34,7 +34,7 @@ fn provider(snap: &Snapshot, now: i64, service: Service, name: &'static str) -> 
                 Severity::Warn => "warn",
                 Severity::Crit => "crit",
             };
-            TaskbarProvider { name, pct: Some(rounded as u8), severity, resets_at }
+            TaskbarProvider { name, pct: Some(rounded as u8), severity, resets_at: resets_at.filter(|&at| at > now) }
         }
     })
 }
@@ -151,6 +151,12 @@ mod tests {
         let s = snap(vec![a]);
         assert_eq!(view_of(&s, 1000, false).providers, [p("Claude", Some(85), "warn", Some(1500))]);
         assert_eq!(view_of(&s, 1600, false).providers, [p("Claude", Some(80), "warn", Some(9000))]);
+    }
+
+    #[test]
+    fn expired_reset_is_dropped() {
+        let s = snap(vec![account(Service::Claude, true, 85.0, Some(1500))]);
+        assert_eq!(view_of(&s, 1500, false).providers, [p("Claude", Some(0), "ok", None)]);
     }
 
     #[test]
