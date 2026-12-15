@@ -37,9 +37,7 @@ fn strings(value: &serde_json::Value) -> Vec<String> {
 fn every_registered_command_is_in_the_manifest() {
     let mut registered = handler_names(LIB);
     registered.extend(handler_names(FIXTURE));
-    let mut manifest = manifest_names();
-    assert!(manifest.remove("taskbar_view") && manifest.remove("taskbar_click"));
-    assert_eq!(registered, manifest);
+    assert_eq!(registered, manifest_names());
 }
 
 #[test]
@@ -58,7 +56,7 @@ fn main_and_popup_keep_every_command() {
     let cap = json(DEFAULT);
     assert_eq!(strings(&cap["windows"]), ["main", "popup"]);
     let granted: BTreeSet<String> = strings(&cap["permissions"]).into_iter().collect();
-    for name in handler_names(LIB) {
+    for name in handler_names(LIB).into_iter().filter(|n| !n.starts_with("taskbar_")) {
         assert!(granted.contains(&format!("allow-{}", name.replace('_', "-"))), "{name}");
     }
 }

@@ -17,6 +17,7 @@ pub mod poller;
 pub mod store;
 mod support;
 mod taskbar_strip;
+mod taskbar_view;
 mod usage_logs;
 pub mod tray;
 pub mod updater;
@@ -359,6 +360,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             backend_ready,
+            taskbar_view::taskbar_view,
+            taskbar_view::taskbar_click,
             commands::get_snapshot,
             general_settings::get_general_settings,
             general_settings::update_general_settings,

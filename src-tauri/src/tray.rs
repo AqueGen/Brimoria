@@ -332,9 +332,28 @@ pub fn hide_popup(w: &WebviewWindow) {
 }
 
 pub(crate) fn show_popup(app: &AppHandle) {
+    show_popup_at(app, None);
+}
+
+fn place_above(anchor: tauri::PhysicalRect<i32, u32>, size: tauri::PhysicalSize<u32>, work: &tauri::PhysicalRect<i32, u32>) -> (i32, i32) {
+    let max_x = work.position.x + work.size.width.saturating_sub(size.width) as i32;
+    let max_y = work.position.y + work.size.height.saturating_sub(size.height) as i32;
+    let x = anchor.position.x.clamp(work.position.x, max_x.max(work.position.x));
+    let y = (anchor.position.y - size.height as i32).clamp(work.position.y, max_y.max(work.position.y));
+    (x, y)
+}
+
+fn show_popup_at(app: &AppHandle, anchor: Option<tauri::PhysicalRect<i32, u32>>) {
     let Some(popup) = app.get_webview_window("popup") else { return };
     if !popup.is_visible().unwrap_or(false) {
-        if popup.move_window_constrained(Position::TrayCenter).is_err() {
+        let anchored = anchor.and_then(|rect| {
+            let monitor = app.monitor_from_point(rect.position.x as f64, rect.position.y as f64).ok().flatten()?;
+            let size = popup.outer_size().ok()?;
+            Some(place_above(rect, size, monitor.work_area()))
+        });
+        if let Some((x, y)) = anchored {
+            let _ = popup.set_position(tauri::PhysicalPosition::new(x, y));
+        } else if popup.move_window_constrained(Position::TrayCenter).is_err() {
             let monitor = app.cursor_position().ok()
                 .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
                 .or_else(|| app.primary_monitor().ok().flatten());
@@ -351,11 +370,15 @@ pub(crate) fn show_popup(app: &AppHandle) {
 }
 
 fn toggle_popup(app: &AppHandle) {
+    toggle_popup_at(app, None);
+}
+
+pub(crate) fn toggle_popup_at(app: &AppHandle, anchor: Option<tauri::PhysicalRect<i32, u32>>) {
     let Some(w) = app.get_webview_window("popup") else { return };
     if w.is_visible().unwrap_or(false) {
         hide_popup(&w);
     } else if now_ms() - POPUP_HIDDEN_AT.load(Ordering::Relaxed) > 250 {
-        show_popup(app);
+        show_popup_at(app, anchor);
     }
 }
 
