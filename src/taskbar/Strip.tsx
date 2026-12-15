@@ -62,7 +62,7 @@ export function Strip() {
   }, [view?.theme]);
 
   const cells = (view?.providers ?? []).map((p) => {
-    const resets = p.windows.some((w) => w.resetsAt != null)
+    const resets = p.windows.length
       ? p.windows.map((w) => (w.resetsAt != null ? resetText(w.resetsAt, now) : "—")).join(" · ")
       : "\u00a0";
     return (

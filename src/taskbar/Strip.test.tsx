@@ -54,6 +54,7 @@ test("one window only", async () => {
   view = { theme: "dark", providers: [P("Codex", "ok", W(9, "ok", null))] };
   await mount();
   expect(document.querySelector(".taskbar-strip .p")!.firstElementChild!.textContent).toBe("Codex 9%");
+  expect(document.querySelector(".taskbar-strip .r")!.textContent).toBe("—");
 });
 
 test("localised units", async () => {
