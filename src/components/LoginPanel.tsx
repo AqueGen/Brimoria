@@ -42,7 +42,6 @@ export function LoginPanel({
   const [claudeUrl, setClaudeUrl] = useState<string>();
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [needsCode, setNeedsCode] = useState(false);
-  useEffect(() => { if (needsCode && !claudeUrl) setFallbackOpen(true); }, [needsCode, claudeUrl]);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const codeInput = useRef<HTMLInputElement>(null);
@@ -102,7 +101,7 @@ export function LoginPanel({
   const status = latest === "Starting device code sign-in" ? t("login.starting")
     : !latest || latest === "Waiting for sign-in..." ? t("login.waiting") : latest;
   const claudeStatus = phase === "verifying" ? t("login.verifying")
-    : claudeUrl ? t("login.browser") : needsCode ? t("login.claudeNoLink") : t("login.waitingForLink");
+    : claudeUrl || needsCode ? t("login.browser") : t("login.waitingForLink");
 
   const openBrowser = async () => {
     setFeedback(undefined);
@@ -143,8 +142,8 @@ export function LoginPanel({
     <div className="login-panel">
       <h3>{t(service === "claude" ? "login.claudeTitle" : "login.title")}</h3>
       {service === "claude" && !error && <p className="quiet status" role="status">{claudeStatus}</p>}
-      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen || !claudeUrl} onToggle={event => setFallbackOpen(event.currentTarget.open)}>
-        <summary>{t("login.claudeFallback")}</summary>
+      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen}>
+        <summary onClick={event => { event.preventDefault(); setFallbackOpen(open => !open); }}>{t("login.claudeFallback")}</summary>
         <div className="claude-login-fallback-body">
         {claudeUrl && <>
           <code className="claude-login-url mono" title={claudeUrl}>{claudeUrl}</code>
