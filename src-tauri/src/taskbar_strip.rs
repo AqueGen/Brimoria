@@ -44,6 +44,9 @@ pub fn place(i: &PlaceInput) -> Option<Rect> {
     (room >= width + i.reserve).then_some(Rect { left, top: t.top, right: left + width, bottom: t.top + height })
 }
 
+// WebView2 refuses windows whose args differ within one data folder, so this must match tauri.conf.json.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
+
 const STRIP_WIDTH: i32 = 280;
 
 fn sizes(dpi: i32, taskbar_height: i32) -> ((i32, i32), i32, i32) {
@@ -348,6 +351,7 @@ mod native {
             .skip_taskbar(true)
             .always_on_top(true)
             .resizable(false)
+            .additional_browser_args(super::BROWSER_ARGS)
             .build()
             .inspect_err(|e| eprintln!("brimoria: could not create the taskbar strip: {e}"))
             .ok()?;
@@ -467,6 +471,7 @@ mod native {
     }
 
     static KICK: OnceLock<mpsc::Sender<Msg>> = OnceLock::new();
+
 
     unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
         if let Some(kick) = KICK.get() {
@@ -827,6 +832,14 @@ mod tests {
         worker.on_taskbar(2, rect);
         assert_eq!((worker.widgets, worker.start), (None, None));
         assert!(worker.lookup().is_some());
+    }
+
+    #[test]
+    fn every_window_uses_the_same_browser_args() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for window in config["app"]["windows"].as_array().unwrap() {
+            assert_eq!(window["additionalBrowserArgs"], BROWSER_ARGS, "{}", window["label"]);
+        }
     }
 
     #[test]
