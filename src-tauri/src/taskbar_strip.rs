@@ -92,10 +92,19 @@ struct Worker {
     in_flight: bool,
     due: bool,
     ticks: u64,
-    misses: u8,
+    misses: (u8, u8),
 }
 
 const KEPT_MISSES: u8 = 2;
+
+fn refresh(fresh: Option<Rect>, old: Option<Rect>, misses: &mut u8) -> Option<Rect> {
+    if fresh.is_some() {
+        *misses = 0;
+        return fresh;
+    }
+    *misses = misses.saturating_add(1);
+    old.filter(|_| *misses <= KEPT_MISSES)
+}
 
 impl Worker {
     fn restart(&mut self) {
@@ -128,14 +137,8 @@ impl Worker {
         if generation != self.generation || self.taskbar != Some(hwnd) || self.rect != Some(rect) {
             return false;
         }
-        if result.widgets.is_some() && result.start.is_some() {
-            self.misses = 0;
-        } else {
-            self.misses = self.misses.saturating_add(1);
-        }
-        let keep = self.misses <= KEPT_MISSES;
-        self.widgets = result.widgets.or(self.widgets.filter(|_| keep));
-        self.start = result.start.or(self.start.filter(|_| keep));
+        self.widgets = refresh(result.widgets, self.widgets, &mut self.misses.0);
+        self.start = refresh(result.start, self.start, &mut self.misses.1);
         true
     }
 }
@@ -865,6 +868,11 @@ mod tests {
         assert!(worker.accept(generation, hwnd, rect, missed));
         assert_eq!((worker.widgets, worker.start), (None, None));
         assert!(worker.accept(generation, hwnd, rect, found()));
+        for _ in 0..5 {
+            assert!(worker.accept(generation, hwnd, rect, Lookup { widgets: None, start: found().start }));
+        }
+        assert!(worker.accept(generation, hwnd, rect, Lookup { widgets: None, start: None }));
+        assert_eq!(worker.start, found().start);
         let moved = Lookup { widgets: found().widgets, start: Some(r(1100, 2088, 1172, 2160)) };
         assert!(worker.accept(generation, hwnd, rect, moved));
         assert_eq!(worker.start, moved.start);
