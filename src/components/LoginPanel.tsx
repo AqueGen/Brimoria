@@ -40,7 +40,9 @@ export function LoginPanel({
   const [details, setDetails] = useState(false);
   const [phase, setPhase] = useState("waiting_for_browser");
   const [claudeUrl, setClaudeUrl] = useState<string>();
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [needsCode, setNeedsCode] = useState(false);
+  useEffect(() => { if (needsCode && !claudeUrl) setFallbackOpen(true); }, [needsCode, claudeUrl]);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const codeInput = useRef<HTMLInputElement>(null);
@@ -141,7 +143,7 @@ export function LoginPanel({
     <div className="login-panel">
       <h3>{t(service === "claude" ? "login.claudeTitle" : "login.title")}</h3>
       {service === "claude" && !error && <p className="quiet status" role="status">{claudeStatus}</p>}
-      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={!claudeUrl}>
+      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen || !claudeUrl} onToggle={event => setFallbackOpen(event.currentTarget.open)}>
         <summary>{t("login.claudeFallback")}</summary>
         <div className="claude-login-fallback-body">
         {claudeUrl && <>

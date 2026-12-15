@@ -23,8 +23,11 @@ test("Claude fixture exposes browser and paste-code controls without displaying 
     emit("claude-login-prompt", { kind: "code" });
   });
   expect(screen.getByRole("status").textContent).toContain("no code needed");
-  const fallback = screen.getByText("Browser did not open or shows a code?").closest("details")!;
+  const summary = screen.getByText("Browser did not open or show a code?");
+  const fallback = summary.closest("details")!;
   expect(fallback.open).toBe(false);
+  await user.click(summary);
+  expect(fallback.open).toBe(true);
   expect(screen.getByText(url)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Open in browser" }));
   expect(call).toHaveBeenLastCalledWith("open_claude_login_url");
@@ -83,4 +86,20 @@ test("a rejection that arrives before the code write resolves keeps the retry al
   act(() => emit("claude-login-prompt", { kind: "rejected" }));
   await act(async () => resolveWrite());
   expect(screen.getByRole("alert").textContent).toContain("did not accept");
+});
+
+test("Claude fallback stays open when the link arrives after the code prompt", async () => {
+  const handlers = new Map<string, (payload: never) => void>();
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    handlers.set(event, handler);
+    return () => handlers.delete(event);
+  });
+  vi.mocked(call).mockResolvedValue(undefined);
+  render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
+  const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
+  act(() => emit("claude-login-prompt", { kind: "code" }));
+  const fallback = screen.getByText("Browser did not open or show a code?").closest("details")!;
+  expect(fallback.open).toBe(true);
+  act(() => emit("claude-login-prompt", { kind: "browser", url: "https://claude.com/cai/oauth/authorize?response_type=code" }));
+  expect(fallback.open).toBe(true);
 });
