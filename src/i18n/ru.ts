@@ -23,6 +23,8 @@ export const ru: Dict = {
   "ui.resetIn": "сброс через {duration}",
   "ui.resetDue": "время сброса",
   "ui.hoursShort": "{n} ч",
+  "taskbar.days": "{n}д",
+  "taskbar.hours": "{n}ч",
   "ui.minutesShort": "{n} мин",
   "ui.secondsShort": "{n} с",
   "ui.usingAccount": "Активен: {account}",
