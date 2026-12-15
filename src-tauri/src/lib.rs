@@ -22,6 +22,8 @@ pub mod updater;
 
 #[cfg(all(windows, debug_assertions, feature = "visual-fixture"))]
 mod visual_fixture;
+#[cfg(test)]
+mod capability_tests;
 #[cfg(all(feature = "visual-fixture", not(all(windows, debug_assertions))))]
 compile_error!("The visual fixture requires a Windows debug build");
 
