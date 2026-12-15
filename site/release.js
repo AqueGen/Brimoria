@@ -14,7 +14,7 @@ export function pickAssets(release) {
     }
   }
   const tag = typeof release.tag_name === "string" ? release.tag_name.replace(/^v/, "") : "";
-  if (/^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(tag) && Object.values(out).some(Boolean)) out.version = tag;
+  if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(tag) && Object.values(out).some(Boolean)) out.version = tag;
   return out;
 }
 

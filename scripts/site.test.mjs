@@ -45,6 +45,7 @@ test("pickAssets keeps installers when the tag has build metadata", () => {
   const r = pickAssets({ ...release, tag_name: "v0.3.0+build.1" });
   assert.equal(r.version, "0.3.0+build.1");
   assert.ok(r.exe);
+  assert.equal(pickAssets({ ...release, tag_name: "v0.3.0-rc.1+build.1" }).version, "0.3.0-rc.1+build.1");
   assert.equal(pickAssets({ ...release, tag_name: "nightly" }).version, null);
   assert.ok(pickAssets({ ...release, tag_name: "nightly" }).exe);
 });

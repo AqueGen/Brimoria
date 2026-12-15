@@ -53,7 +53,7 @@ function showRelease(r) {
 function slim(json) {
   return {
     tag_name: json?.tag_name,
-    assets: Array.isArray(json?.assets) ? json.assets.map(({ name, size, browser_download_url }) => ({ name, size, browser_download_url })) : null,
+    assets: Array.isArray(json?.assets) ? json.assets.filter((a) => a && typeof a === "object").map(({ name, size, browser_download_url }) => ({ name, size, browser_download_url })) : null,
   };
 }
 
