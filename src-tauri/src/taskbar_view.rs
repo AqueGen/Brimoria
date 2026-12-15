@@ -22,9 +22,9 @@ pub struct TaskbarProvider {
     pub resets_at: Option<i64>,
 }
 
-fn provider(snap: &Snapshot, service: Service, name: &'static str) -> Option<TaskbarProvider> {
+fn provider(snap: &Snapshot, now: i64, service: Service, name: &'static str) -> Option<TaskbarProvider> {
     let account = snap.accounts.iter().find(|a| a.active && a.service == service)?;
-    Some(match account_status(account, snap.taken_at) {
+    Some(match account_status(account, now) {
         AccountStatus::Alert => TaskbarProvider { name, pct: None, severity: "crit", resets_at: None },
         AccountStatus::Idle => TaskbarProvider { name, pct: None, severity: "idle", resets_at: None },
         AccountStatus::Value { pct, resets_at } => {
@@ -39,11 +39,11 @@ fn provider(snap: &Snapshot, service: Service, name: &'static str) -> Option<Tas
     })
 }
 
-pub fn view_of(snap: &Snapshot, light: bool) -> TaskbarView {
+pub fn view_of(snap: &Snapshot, now: i64, light: bool) -> TaskbarView {
     TaskbarView {
         providers: [(Service::Claude, "Claude"), (Service::Codex, "Codex")]
             .into_iter()
-            .filter_map(|(service, name)| provider(snap, service, name))
+            .filter_map(|(service, name)| provider(snap, now, service, name))
             .collect(),
         theme: if light { "light" } else { "dark" },
     }
@@ -55,7 +55,7 @@ pub fn taskbar_view(app: AppHandle, rendered: bool) -> Option<TaskbarView> {
     if rendered {
         crate::taskbar_strip::mark_rendered();
     }
-    Some(view_of(&state.snapshot(), crate::taskbar_strip::light_taskbar()))
+    Some(view_of(&state.snapshot(), crate::poller::unix_now(), crate::taskbar_strip::light_taskbar()))
 }
 
 #[tauri::command]
@@ -104,7 +104,7 @@ mod tests {
             account(Service::Claude, true, 72.0, Some(1500)),
         ]);
         assert_eq!(
-            view_of(&s, false).providers,
+            view_of(&s, 1000, false).providers,
             [p("Claude", Some(72), "warn", Some(1500)), p("Codex", Some(40), "ok", Some(2000))]
         );
     }
@@ -113,42 +113,51 @@ mod tests {
     fn blocked_is_crit_without_pct() {
         let mut a = account(Service::Claude, true, 10.0, Some(5));
         a.blocked = true;
-        assert_eq!(view_of(&snap(vec![a]), false).providers, [p("Claude", None, "crit", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", None, "crit", None)]);
     }
 
     #[test]
     fn error_is_crit_without_pct() {
         let mut a = account(Service::Codex, true, 10.0, Some(5));
         a.error = Some("needs login".into());
-        assert_eq!(view_of(&snap(vec![a]), false).providers, [p("Codex", None, "crit", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Codex", None, "crit", None)]);
     }
 
     #[test]
     fn idle_without_pct() {
         let mut a = account(Service::Claude, true, 10.0, None);
         a.windows.clear();
-        assert_eq!(view_of(&snap(vec![a]), false).providers, [p("Claude", None, "idle", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", None, "idle", None)]);
     }
 
     #[test]
     fn inactive_accounts_ignored() {
-        assert!(view_of(&snap(vec![account(Service::Claude, false, 50.0, None)]), false).providers.is_empty());
+        assert!(view_of(&snap(vec![account(Service::Claude, false, 50.0, None)]), 1000, false).providers.is_empty());
     }
 
     #[test]
     fn rounded_pct_decides_severity() {
         let s = snap(vec![account(Service::Claude, true, 89.6, None), account(Service::Codex, true, 69.5, None)]);
         assert_eq!(
-            view_of(&s, true).providers,
+            view_of(&s, 1000, true).providers,
             [p("Claude", Some(90), "crit", None), p("Codex", Some(70), "warn", None)]
         );
+    }
+
+    #[test]
+    fn passed_reset_uses_current_time() {
+        let mut a = account(Service::Claude, true, 85.0, Some(1500));
+        a.windows.push(LimitWindow { kind: "weekly".into(), used_percent: 80.0, resets_at: Some(9000) });
+        let s = snap(vec![a]);
+        assert_eq!(view_of(&s, 1000, false).providers, [p("Claude", Some(85), "warn", Some(1500))]);
+        assert_eq!(view_of(&s, 1600, false).providers, [p("Claude", Some(80), "warn", Some(9000))]);
     }
 
     #[test]
     fn view_has_no_identity() {
         let mut broken = account(Service::Codex, true, 10.0, None);
         broken.error = Some("token key secret@example.com".into());
-        let json = serde_json::to_string(&view_of(&snap(vec![account(Service::Claude, true, 50.0, None), broken]), true)).unwrap();
+        let json = serde_json::to_string(&view_of(&snap(vec![account(Service::Claude, true, 50.0, None), broken]), 1000, true)).unwrap();
         for forbidden in ["@", "example", "error", "key", "token"] {
             assert!(!json.contains(forbidden), "{forbidden} in {json}");
         }

@@ -58,13 +58,15 @@ test("no providers shows Brimoria", async () => {
   expect(screen.getByText("Brimoria —")).toBeTruthy();
 });
 
-test("reset passing between polls shows 0 and drops reset text", async () => {
-  view = { theme: "dark", providers: [P("Claude", 90, "crit", NOW + 5)] };
+test("each poll shows the view as given and recomputes the reset text", async () => {
+  setLang("en");
+  view = { theme: "dark", providers: [P("Claude", 85, "warn", NOW + 86400 + 1)] };
   await mount();
-  expect(screen.getByText("Claude 90%")).toBeTruthy();
-  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  expect(screen.getByText("Claude 0%").className).toBe("ok-t");
-  expect(screen.queryByText(/↻/)).toBeNull();
+  expect(screen.getByText("↻1d")).toBeTruthy();
+  view = { theme: "dark", providers: [P("Claude", 80, "warn", NOW + 86400 + 1)] };
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText("Claude 80%").className).toBe("warn-t");
+  expect(screen.getByText(`↻${hhmm(NOW + 86400 + 1)}`)).toBeTruthy();
 });
 
 test("light theme and click", async () => {

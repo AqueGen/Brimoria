@@ -59,17 +59,12 @@ export function Strip() {
     document.documentElement.style.colorScheme = theme;
   }, [view?.theme]);
 
-  const cells = (view?.providers ?? []).map((p) => {
-    const due = p.resetsAt != null && p.resetsAt <= now;
-    const pct = due ? 0 : p.pct;
-    const level = due ? "ok" : p.severity;
-    return (
-      <div className="p" key={p.name}>
-        <span className={`${level}-t`}>{`${p.name} ${pct == null ? "—" : `${Math.round(pct)}%`}`}</span>
-        <span className="r">{!due && p.resetsAt != null ? resetText(p.resetsAt, now) : "\u00a0"}</span>
-      </div>
-    );
-  });
+  const cells = (view?.providers ?? []).map((p) => (
+    <div className="p" key={p.name}>
+      <span className={`${p.severity}-t`}>{`${p.name} ${p.pct == null ? "—" : `${p.pct}%`}`}</span>
+      <span className="r">{p.resetsAt != null ? resetText(p.resetsAt, now) : "\u00a0"}</span>
+    </div>
+  ));
 
   if (!view) return null;
   return (
