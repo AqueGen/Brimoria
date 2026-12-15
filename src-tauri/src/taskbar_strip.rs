@@ -51,8 +51,8 @@ fn sizes(dpi: i32, taskbar_height: i32) -> ((i32, i32), i32, i32) {
     ((scale(STRIP_WIDTH), taskbar_height), scale(8), scale(48))
 }
 
-fn autohide(work: Rect, monitor: Rect, taskbar: Rect) -> bool {
-    work.bottom == monitor.bottom || taskbar.top >= monitor.bottom - 4
+fn autohide(work: Rect, taskbar: Rect) -> bool {
+    work.bottom != taskbar.top
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -205,11 +205,12 @@ mod native {
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::{PCWSTR, w};
@@ -492,8 +493,9 @@ mod native {
     }
 
     fn alive(strip: HWND) -> bool {
-        // SAFETY: plain Win32 query on a handle value.
-        unsafe { IsWindow(strip) != 0 }
+        let mut pid = 0;
+        // SAFETY: plain Win32 queries on a handle value; a recycled handle of another process fails the pid check.
+        unsafe { IsWindow(strip) != 0 && GetWindowThreadProcessId(strip, &mut pid) != 0 && pid == GetCurrentProcessId() }
     }
 
     fn observe(worker: &mut Worker, lookups: &mpsc::Sender<Request>) -> Option<(HWND, Rect)> {
@@ -521,7 +523,7 @@ mod native {
                 taskbar,
                 monitor,
                 centered: dword(ADVANCED, w!("TaskbarAl")).unwrap_or(1) == 1,
-                autohide: autohide(rect_of(info.rcWork), monitor, taskbar),
+                autohide: autohide(rect_of(info.rcWork), taskbar),
                 fullscreen: fullscreen(monitor),
                 widgets_enabled: dword(ADVANCED, w!("TaskbarDa")).unwrap_or(1) == 1,
                 widgets: worker.widgets,
@@ -733,10 +735,10 @@ mod tests {
     fn autohide_from_work_area() {
         let monitor = r(0, 0, 3840, 2160);
         let taskbar = r(0, 2088, 3840, 2160);
-        assert!(!autohide(r(0, 0, 3840, 2088), monitor, taskbar));
-        assert!(autohide(monitor, monitor, taskbar));
-        assert!(!autohide(r(0, 0, 3840, 2040), monitor, taskbar));
-        assert!(autohide(r(0, 0, 3840, 2040), monitor, r(0, 2158, 3840, 2230)));
+        assert!(!autohide(r(0, 0, 3840, 2088), taskbar));
+        assert!(autohide(monitor, taskbar));
+        assert!(autohide(r(0, 0, 3840, 2040), taskbar));
+        assert!(autohide(r(0, 0, 3840, 2040), r(0, 2158, 3840, 2230)));
     }
 
     #[test]
