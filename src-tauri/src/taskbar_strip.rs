@@ -92,7 +92,10 @@ struct Worker {
     in_flight: bool,
     due: bool,
     ticks: u64,
+    misses: u8,
 }
+
+const KEPT_MISSES: u8 = 2;
 
 impl Worker {
     fn restart(&mut self) {
@@ -125,8 +128,14 @@ impl Worker {
         if generation != self.generation || self.taskbar != Some(hwnd) || self.rect != Some(rect) {
             return false;
         }
-        self.widgets = result.widgets.or(self.widgets);
-        self.start = result.start.or(self.start);
+        if result.widgets.is_some() && result.start.is_some() {
+            self.misses = 0;
+        } else {
+            self.misses = self.misses.saturating_add(1);
+        }
+        let keep = self.misses <= KEPT_MISSES;
+        self.widgets = result.widgets.or(self.widgets.filter(|_| keep));
+        self.start = result.start.or(self.start.filter(|_| keep));
         true
     }
 }
@@ -214,7 +223,7 @@ mod native {
     use windows_sys::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowRect, GetWindowThreadProcessId, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowRect, GetWindowThreadProcessId, MSG, WINEVENT_OUTOFCONTEXT, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::{PCWSTR, w};
@@ -482,7 +491,7 @@ mod native {
     fn foreground_hook() {
         // SAFETY: the hook and its message loop live on this thread for the life of the process.
         unsafe {
-            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            let flags = WINEVENT_OUTOFCONTEXT;
             if SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(on_foreground), 0, 0, flags).is_null() {
                 eprintln!("brimoria: taskbar strip could not watch the foreground window");
                 return;
@@ -848,8 +857,14 @@ mod tests {
         let rect = r(0, 2088, 3840, 2160);
         let (generation, hwnd, _) = looking(&mut worker, 1, rect);
         assert!(worker.accept(generation, hwnd, rect, found()));
-        assert!(worker.accept(generation, hwnd, rect, Lookup { widgets: None, start: None }));
-        assert_eq!((worker.widgets, worker.start), (found().widgets, found().start));
+        let missed = Lookup { widgets: None, start: None };
+        for _ in 0..KEPT_MISSES {
+            assert!(worker.accept(generation, hwnd, rect, missed));
+            assert_eq!((worker.widgets, worker.start), (found().widgets, found().start));
+        }
+        assert!(worker.accept(generation, hwnd, rect, missed));
+        assert_eq!((worker.widgets, worker.start), (None, None));
+        assert!(worker.accept(generation, hwnd, rect, found()));
         let moved = Lookup { widgets: found().widgets, start: Some(r(1100, 2088, 1172, 2160)) };
         assert!(worker.accept(generation, hwnd, rect, moved));
         assert_eq!(worker.start, moved.start);
