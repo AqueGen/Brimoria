@@ -60,6 +60,7 @@ export const DICT = {
     "footer.releases": "Releases",
     "footer.independent": "Brimoria is an independent project. It is not affiliated with Anthropic or OpenAI.",
     "lang.label": "Language",
+    "nav.label": "Sections",
   },
   uk: {
     "title": "Brimoria — перемикання акаунтів Claude Code і Codex",
@@ -122,6 +123,7 @@ export const DICT = {
     "footer.releases": "Релізи",
     "footer.independent": "Brimoria — незалежний проєкт. Він не пов'язаний з Anthropic чи OpenAI.",
     "lang.label": "Мова",
+    "nav.label": "Розділи",
   },
   ru: {
     "title": "Brimoria — переключение аккаунтов Claude Code и Codex",
@@ -184,5 +186,6 @@ export const DICT = {
     "footer.releases": "Релизы",
     "footer.independent": "Brimoria — независимый проект. Он не связан с Anthropic или OpenAI.",
     "lang.label": "Язык",
+    "nav.label": "Разделы",
   },
 };

@@ -28,32 +28,59 @@ function applyLang(lang) {
   root.classList.remove("i18n-pending");
 }
 
+const KINDS = ["exe", "msi", "dmgArm", "dmgIntel"];
+
 function showRelease(r) {
   for (const a of document.querySelectorAll("[data-asset]")) {
-    const asset = r[a.dataset.asset];
-    if (!asset) continue;
-    a.href = asset.url;
-    a.querySelector(".file").textContent = [asset.name, formatSize(asset.size)].filter(Boolean).join("\n");
+    const asset = r?.[a.dataset.asset];
+    const file = a.querySelector(".file");
+    if (asset) {
+      a.href = asset.url;
+      delete file.dataset.i18n;
+      file.textContent = [asset.name, formatSize(asset.size)].filter(Boolean).join("\n");
+    } else {
+      file.dataset.i18n = "dl.onGitHub";
+    }
   }
-  if (r.version) {
+  if (r?.version) {
     document.getElementById("version").textContent = r.version;
     document.querySelector(".version").classList.add("ready");
   }
+  document.querySelector(".dl-status").hidden = KINDS.some((k) => r?.[k]);
+  applyLang(root.lang);
+}
+
+function slim(json) {
+  return {
+    tag_name: json?.tag_name,
+    assets: Array.isArray(json?.assets) ? json.assets.map(({ name, size, browser_download_url }) => ({ name, size, browser_download_url })) : null,
+  };
 }
 
 async function loadRelease() {
   try {
     const cached = JSON.parse(storage("sessionStorage", CACHE_KEY) ?? "null");
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.release;
+    if (cached && Date.now() - cached.at < CACHE_MS) {
+      const release = pickAssets(cached.raw);
+      if (KINDS.some((k) => release[k])) return release;
+    }
   } catch { /* fall through to the network */ }
-  const response = await fetch(API, { signal: AbortSignal.timeout(5000), headers: { Accept: "application/vnd.github+json" } });
-  if (!response.ok) return null;
-  const release = pickAssets(await response.json());
-  if (release.version) storage("sessionStorage", CACHE_KEY, JSON.stringify({ at: Date.now(), release }));
-  return release;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const response = await fetch(API, { signal: abort.signal, headers: { Accept: "application/vnd.github+json" } });
+    if (!response.ok) return null;
+    const raw = slim(await response.json());
+    const release = pickAssets(raw);
+    if (KINDS.some((k) => release[k])) storage("sessionStorage", CACHE_KEY, JSON.stringify({ at: Date.now(), raw }));
+    return release;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-applyLang(pickLang(storage("localStorage", LANG_KEY), navigator.languages));
+const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+applyLang(pickLang(storage("localStorage", LANG_KEY), languages));
 for (const b of document.querySelectorAll("[data-lang]")) {
   b.addEventListener("click", () => {
     if (!LANGS.includes(b.dataset.lang)) return;
@@ -62,9 +89,4 @@ for (const b of document.querySelectorAll("[data-lang]")) {
   });
 }
 root.dataset.os = detectOs(navigator);
-const failed = () => {
-  document.querySelector(".dl-status").hidden = false;
-  for (const f of document.querySelectorAll("[data-asset] .file")) f.dataset.i18n = "dl.onGitHub";
-  applyLang(root.lang);
-};
-loadRelease().then((r) => (r?.version ? showRelease(r) : failed())).catch(failed);
+loadRelease().then(showRelease, () => showRelease(null));

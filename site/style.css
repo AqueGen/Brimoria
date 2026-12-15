@@ -16,7 +16,7 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-html.i18n-pending body { visibility: hidden; animation: reveal 0s 1s forwards; }
+html.i18n-pending body { visibility: hidden; animation: reveal 0s 2s forwards; }
 @keyframes reveal { to { visibility: visible; } }
 
 body {
@@ -68,7 +68,7 @@ section { padding: 48px 0; }
 :root[data-os="mac"] .downloads [data-os="mac"],
 :root[data-os="mac"] .cols [data-os="mac"] { order: -1; }
 :root[data-os="mac"] .downloads [data-os="windows"] .btn.pri { background: var(--muted); border-color: var(--line); color: var(--fg); }
-:root[data-os="mac"] .downloads [data-asset="dmgArm"] { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+:root[data-os="mac"] .downloads [data-os="mac"] .btn { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
 
 .cards { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 .cards li { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }

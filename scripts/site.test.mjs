@@ -41,6 +41,14 @@ test("pickAssets rejects ambiguous matches", () => {
   assert.equal(pickAssets({ ...release, assets: [...release.assets, extra] }).exe, null);
 });
 
+test("pickAssets keeps installers when the tag has build metadata", () => {
+  const r = pickAssets({ ...release, tag_name: "v0.3.0+build.1" });
+  assert.equal(r.version, "0.3.0+build.1");
+  assert.ok(r.exe);
+  assert.equal(pickAssets({ ...release, tag_name: "nightly" }).version, null);
+  assert.ok(pickAssets({ ...release, tag_name: "nightly" }).exe);
+});
+
 test("pickAssets returns nothing for an error payload", () => {
   assert.deepEqual(pickAssets({ message: "API rate limit exceeded" }), { version: null, exe: null, msi: null, dmgArm: null, dmgIntel: null });
   assert.deepEqual(pickAssets(null), { version: null, exe: null, msi: null, dmgArm: null, dmgIntel: null });
@@ -67,7 +75,7 @@ test("dictionaries match each other and the page", () => {
   assert.deepEqual(keys(DICT.uk), keys(DICT.en));
   assert.deepEqual(keys(DICT.ru), keys(DICT.en));
   const html = readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
-  const used = [...html.matchAll(/data-i18n(?:-[a-z]+)?="([^"]+)"/g)].map((m) => m[1]);
+  const used = [...html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)].map((m) => m[1]);
   assert.ok(used.length > 10);
   for (const k of used) assert.ok(k in DICT.en, `missing key ${k}`);
 });
