@@ -54,9 +54,9 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   if (cmd === "taskbar_view") {
     const st = new URLSearchParams(window.location.search).get("state") ?? "both";
     const at = Math.floor(Date.now() / 1000);
-    const claude = { name: "Claude", pct: 72, severity: "warn", resetsAt: at + 5400 };
-    const codex = { name: "Codex", pct: 40, severity: "ok", resetsAt: at + 2 * 86400 + 5 * 3600 };
-    const providers = st === "none" ? [] : st === "one" ? [claude] : st === "unknown" ? [{ ...claude, pct: null, severity: "idle", resetsAt: null }, codex] : [claude, codex];
+    const claude = { name: "Claude", severity: "warn", windows: [{ pct: 72, severity: "warn", resetsAt: at + 5400 }, { pct: 23, severity: "ok", resetsAt: at + 86400 + 3 * 3600 }] };
+    const codex = { name: "Codex", severity: "crit", windows: [{ pct: 100, severity: "crit", resetsAt: at + 600 }, { pct: 37, severity: "ok", resetsAt: at + 4 * 86400 + 6 * 3600 }] };
+    const providers = st === "none" ? [] : st === "one" ? [claude] : st === "unknown" ? [{ name: "Claude", severity: "idle", windows: [] }, codex] : [claude, codex];
     return { providers, theme: st === "light" ? "light" : "dark" };
   }
   const { fixtureSnapshot, fixturePolicy, fixtureSettings, LOGIN_LINES } = await import("../dev/fixtures");

@@ -2,8 +2,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
-use crate::domain::{Service, Severity, severity};
-use crate::poller::Snapshot;
+use crate::domain::{Service, Severity, effective_used, severity};
+use crate::poller::{AccountView, Snapshot};
 use crate::tray::{AccountStatus, account_status};
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -17,25 +17,42 @@ pub struct TaskbarView {
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarProvider {
     pub name: &'static str,
-    pub pct: Option<u8>,
+    pub severity: &'static str,
+    pub windows: Vec<TaskbarWindow>,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskbarWindow {
+    pub pct: u8,
     pub severity: &'static str,
     pub resets_at: Option<i64>,
+}
+
+fn severity_name(pct: f64) -> &'static str {
+    match severity(pct, false) {
+        Severity::Ok => "ok",
+        Severity::Warn => "warn",
+        Severity::Crit => "crit",
+    }
+}
+
+fn window(account: &AccountView, now: i64, kind: &str) -> Option<TaskbarWindow> {
+    let w = account.windows.iter().find(|w| w.kind == kind)?;
+    let rounded = effective_used(w, now).round().clamp(0.0, 100.0);
+    Some(TaskbarWindow { pct: rounded as u8, severity: severity_name(rounded), resets_at: w.resets_at.filter(|&at| at > now) })
 }
 
 fn provider(snap: &Snapshot, now: i64, service: Service, name: &'static str) -> Option<TaskbarProvider> {
     let account = snap.accounts.iter().find(|a| a.active && a.service == service)?;
     Some(match account_status(account, now) {
-        AccountStatus::Alert => TaskbarProvider { name, pct: None, severity: "crit", resets_at: None },
-        AccountStatus::Idle => TaskbarProvider { name, pct: None, severity: "idle", resets_at: None },
-        AccountStatus::Value { pct, resets_at } => {
-            let rounded = pct.round().clamp(0.0, 100.0);
-            let severity = match severity(rounded, false) {
-                Severity::Ok => "ok",
-                Severity::Warn => "warn",
-                Severity::Crit => "crit",
-            };
-            TaskbarProvider { name, pct: Some(rounded as u8), severity, resets_at: resets_at.filter(|&at| at > now) }
-        }
+        AccountStatus::Alert => TaskbarProvider { name, severity: "crit", windows: vec![] },
+        AccountStatus::Idle => TaskbarProvider { name, severity: "idle", windows: vec![] },
+        AccountStatus::Value { pct, .. } => TaskbarProvider {
+            name,
+            severity: severity_name(pct.round()),
+            windows: ["5h", "weekly"].into_iter().filter_map(|kind| window(account, now, kind)).collect(),
+        },
     })
 }
 
@@ -67,7 +84,6 @@ pub fn taskbar_click(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::domain::LimitWindow;
-    use crate::poller::AccountView;
 
     fn account(service: Service, active: bool, used: f64, resets_at: Option<i64>) -> AccountView {
         AccountView {
@@ -93,41 +109,65 @@ mod tests {
         Snapshot { accounts, taken_at: 1000, observations: vec![] }
     }
 
-    fn p(name: &'static str, pct: Option<u8>, severity: &'static str, resets_at: Option<i64>) -> TaskbarProvider {
-        TaskbarProvider { name, pct, severity, resets_at }
+    fn p(name: &'static str, severity: &'static str, windows: Vec<TaskbarWindow>) -> TaskbarProvider {
+        TaskbarProvider { name, severity, windows }
+    }
+
+    fn w(pct: u8, severity: &'static str, resets_at: Option<i64>) -> TaskbarWindow {
+        TaskbarWindow { pct, severity, resets_at }
+    }
+
+    fn weekly(a: &mut AccountView, used: f64, resets_at: Option<i64>) {
+        a.windows.push(LimitWindow { kind: "weekly".into(), used_percent: used, resets_at });
     }
 
     #[test]
-    fn both_providers() {
-        let s = snap(vec![
-            account(Service::Codex, true, 40.0, Some(2000)),
-            account(Service::Claude, true, 72.0, Some(1500)),
-        ]);
+    fn both_providers_with_both_windows() {
+        let mut claude = account(Service::Claude, true, 4.0, Some(1500));
+        weekly(&mut claude, 23.0, Some(90_000));
+        let s = snap(vec![account(Service::Codex, true, 40.0, Some(2000)), claude]);
         assert_eq!(
             view_of(&s, 1000, false).providers,
-            [p("Claude", Some(72), "warn", Some(1500)), p("Codex", Some(40), "ok", Some(2000))]
+            [
+                p("Claude", "ok", vec![w(4, "ok", Some(1500)), w(23, "ok", Some(90_000))]),
+                p("Codex", "ok", vec![w(40, "ok", Some(2000))]),
+            ]
         );
     }
 
     #[test]
-    fn blocked_is_crit_without_pct() {
+    fn provider_severity_is_the_fullest_window() {
+        let mut a = account(Service::Claude, true, 10.0, None);
+        weekly(&mut a, 72.0, None);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", "warn", vec![w(10, "ok", None), w(72, "warn", None)])]);
+    }
+
+    #[test]
+    fn other_window_kinds_are_skipped() {
+        let mut a = account(Service::Codex, true, 10.0, None);
+        a.windows.push(LimitWindow { kind: "opus".into(), used_percent: 99.0, resets_at: None });
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Codex", "ok", vec![w(10, "ok", None)])]);
+    }
+
+    #[test]
+    fn blocked_is_crit_without_windows() {
         let mut a = account(Service::Claude, true, 10.0, Some(5));
         a.blocked = true;
-        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", None, "crit", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", "crit", vec![])]);
     }
 
     #[test]
-    fn error_is_crit_without_pct() {
+    fn error_is_crit_without_windows() {
         let mut a = account(Service::Codex, true, 10.0, Some(5));
         a.error = Some("needs login".into());
-        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Codex", None, "crit", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Codex", "crit", vec![])]);
     }
 
     #[test]
-    fn idle_without_pct() {
+    fn idle_without_windows() {
         let mut a = account(Service::Claude, true, 10.0, None);
         a.windows.clear();
-        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", None, "idle", None)]);
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", "idle", vec![])]);
     }
 
     #[test]
@@ -140,23 +180,17 @@ mod tests {
         let s = snap(vec![account(Service::Claude, true, 89.6, None), account(Service::Codex, true, 69.5, None)]);
         assert_eq!(
             view_of(&s, 1000, true).providers,
-            [p("Claude", Some(90), "crit", None), p("Codex", Some(70), "warn", None)]
+            [p("Claude", "crit", vec![w(90, "crit", None)]), p("Codex", "warn", vec![w(70, "warn", None)])]
         );
     }
 
     #[test]
-    fn passed_reset_uses_current_time() {
+    fn passed_reset_drops_to_zero_without_reset_time() {
         let mut a = account(Service::Claude, true, 85.0, Some(1500));
-        a.windows.push(LimitWindow { kind: "weekly".into(), used_percent: 80.0, resets_at: Some(9000) });
+        weekly(&mut a, 80.0, Some(9000));
         let s = snap(vec![a]);
-        assert_eq!(view_of(&s, 1000, false).providers, [p("Claude", Some(85), "warn", Some(1500))]);
-        assert_eq!(view_of(&s, 1600, false).providers, [p("Claude", Some(80), "warn", Some(9000))]);
-    }
-
-    #[test]
-    fn expired_reset_is_dropped() {
-        let s = snap(vec![account(Service::Claude, true, 85.0, Some(1500))]);
-        assert_eq!(view_of(&s, 1500, false).providers, [p("Claude", Some(0), "ok", None)]);
+        assert_eq!(view_of(&s, 1000, false).providers, [p("Claude", "warn", vec![w(85, "warn", Some(1500)), w(80, "warn", Some(9000))])]);
+        assert_eq!(view_of(&s, 1500, false).providers, [p("Claude", "warn", vec![w(0, "ok", None), w(80, "warn", Some(9000))])]);
     }
 
     #[test]

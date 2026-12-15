@@ -44,7 +44,7 @@ pub fn place(i: &PlaceInput) -> Option<Rect> {
     (room >= width + i.reserve).then_some(Rect { left, top: t.top, right: left + width, bottom: t.top + height })
 }
 
-const STRIP_WIDTH: i32 = 220;
+const STRIP_WIDTH: i32 = 280;
 
 fn sizes(dpi: i32, taskbar_height: i32) -> ((i32, i32), i32, i32) {
     let scale = |logical: i32| (logical * dpi + 48) / 96;
@@ -863,8 +863,8 @@ mod tests {
     #[test]
     fn sizes_scale_at_150_percent() {
         let (strip, gap, reserve) = sizes(144, 72);
-        assert_eq!((strip, gap, reserve), ((330, 72), 12, 72));
-        assert_eq!(sizes(96, 48), ((220, 48), 8, 48));
-        assert_eq!(place(&PlaceInput { strip, gap, reserve, ..owner() }), Some(r(249, 2088, 579, 2160)));
+        assert_eq!((strip, gap, reserve), ((420, 72), 12, 72));
+        assert_eq!(sizes(96, 48), ((280, 48), 8, 48));
+        assert_eq!(place(&PlaceInput { strip, gap, reserve, ..owner() }), Some(r(249, 2088, 669, 2160)));
     }
 }
