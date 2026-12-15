@@ -2,6 +2,8 @@
 
 Brimoria is a tray app for people who use more than one Claude Code or Codex subscription account. It shows the limits of every saved account, switches the active account in one click, and can switch automatically when the current account runs low.
 
+Website: https://aquegen.github.io/Brimoria/
+
 Windows is the main platform. macOS builds are published too, but on macOS only Codex accounts are supported for now; Claude Code account management is Windows-only.
 
 ## Install
