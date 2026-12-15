@@ -23,6 +23,8 @@ export const uk: Dict = {
   "ui.resetIn": "скидання за {duration}",
   "ui.resetDue": "час скидання",
   "ui.hoursShort": "{n} год",
+  "taskbar.days": "{n}д",
+  "taskbar.hours": "{n}г",
   "ui.minutesShort": "{n} хв",
   "ui.secondsShort": "{n} с",
   "ui.usingAccount": "Активний: {account}",

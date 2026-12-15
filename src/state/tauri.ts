@@ -32,7 +32,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   if (cmd === "get_general_settings" || cmd === "update_general_settings" || cmd === "recover_general_settings") {
     const { defaultGeneralView } = await import("./presentation");
     const key = "brimoria-fixture-general";
-    const fallback = { ...defaultGeneralView, autostart: true };
+    const fallback = { ...defaultGeneralView, autostart: true, taskbarSupported: true };
     const previous = JSON.parse(localStorage.getItem(key) ?? "null") ?? (devState() === "settings-recovery"
       ? { ...fallback, diagnostics: [[null, "damagedFile"]], effective: { ...fallback.effective, maskIdentities: true } }
       : fallback);
@@ -49,6 +49,15 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
     localStorage.setItem(key, JSON.stringify(view));
     mockEmit("general-settings", view);
     return view;
+  }
+  if (cmd === "taskbar_click") return undefined;
+  if (cmd === "taskbar_view") {
+    const st = new URLSearchParams(window.location.search).get("state") ?? "both";
+    const at = Math.floor(Date.now() / 1000);
+    const claude = { name: "Claude", pct: 72, severity: "warn", resetsAt: at + 5400 };
+    const codex = { name: "Codex", pct: 40, severity: "ok", resetsAt: at + 2 * 86400 + 5 * 3600 };
+    const providers = st === "none" ? [] : st === "one" ? [claude] : st === "unknown" ? [{ ...claude, pct: null, severity: "idle", resetsAt: null }, codex] : [claude, codex];
+    return { providers, theme: st === "light" ? "light" : "dark" };
   }
   const { fixtureSnapshot, fixturePolicy, fixtureSettings, LOGIN_LINES } = await import("../dev/fixtures");
   const state = devState() ?? "normal";

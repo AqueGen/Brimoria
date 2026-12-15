@@ -1,0 +1,7 @@
+html, body, #root { background: transparent; margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/1.2 "Segoe UI Variable", "Segoe UI", sans-serif; color: var(--fg); user-select: none; cursor: default; }
+.taskbar-strip { display: flex; flex-wrap: nowrap; gap: 12px; align-items: center; height: 100%; text-align: left; white-space: nowrap; }
+.taskbar-strip .p { display: flex; flex-direction: column; }
+.taskbar-strip .r { color: var(--sub); }
+.ok-t { color: var(--ok); }
+.idle-t { color: var(--sub); }

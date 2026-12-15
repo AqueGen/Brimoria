@@ -9,7 +9,7 @@ export default defineConfig(() => ({
   clearScreen: false,
   build: {
     rollupOptions: {
-      input: { main: "index.html", popup: "popup.html" },
+      input: { main: "index.html", popup: "popup.html", taskbar: "taskbar.html" },
     },
   },
   test: {

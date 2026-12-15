@@ -21,6 +21,8 @@ export const en = {
   "ui.resetIn": "resets in {duration}",
   "ui.resetDue": "reset due",
   "ui.hoursShort": "{n} h",
+  "taskbar.days": "{n}d",
+  "taskbar.hours": "{n}h",
   "ui.minutesShort": "{n} min",
   "ui.secondsShort": "{n} s",
   "ui.usingAccount": "Using {account}",

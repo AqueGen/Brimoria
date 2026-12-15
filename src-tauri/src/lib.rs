@@ -16,12 +16,16 @@ mod local_reset;
 pub mod poller;
 pub mod store;
 mod support;
+mod taskbar_strip;
+mod taskbar_view;
 mod usage_logs;
 pub mod tray;
 pub mod updater;
 
 #[cfg(all(windows, debug_assertions, feature = "visual-fixture"))]
 mod visual_fixture;
+#[cfg(test)]
+mod capability_tests;
 #[cfg(all(feature = "visual-fixture", not(all(windows, debug_assertions))))]
 compile_error!("The visual fixture requires a Windows debug build");
 
@@ -319,7 +323,9 @@ pub fn run() {
                 }
                 Err(issue) => general.initialise_shortcut(Err(issue)),
             }}
+            let initial = general.view().effective;
             app.manage(general);
+            taskbar_strip::apply(app.handle(), &initial);
             app.manage(support::Trace::load(data.join("request-trace.json")));
             tray::build(app.handle())?;
             if let Some(main) = app.get_webview_window("main") {
@@ -354,6 +360,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             backend_ready,
+            taskbar_view::taskbar_view,
+            taskbar_view::taskbar_click,
             commands::get_snapshot,
             general_settings::get_general_settings,
             general_settings::update_general_settings,

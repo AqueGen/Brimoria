@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "visual-fixture",
+  "description": "Visual fixture commands for the main and popup windows",
+  "windows": ["main", "popup"],
+  "permissions": ["allow-visual-fixture-window", "allow-visual-fixture-shortcut", "allow-visual-fixture-popup-state"]
+}

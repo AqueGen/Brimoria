@@ -61,6 +61,8 @@ pub(crate) struct Preferences {
     pub record_request_diagnostics: bool,
     #[serde(default = "default_reset_reminder_days")]
     pub reset_reminder_days: Vec<u8>,
+    #[serde(default)]
+    pub show_taskbar_strip: bool,
 }
 
 pub(crate) const DEFAULT_RESET_REMINDER_DAYS: [u8; 3] = [7, 3, 1];
@@ -89,6 +91,7 @@ impl Default for Preferences {
             popup_shortcut: "Ctrl+Alt+B".into(),
             record_request_diagnostics: false,
             reset_reminder_days: default_reset_reminder_days(),
+            show_taskbar_strip: false,
         }
     }
 }
@@ -130,6 +133,7 @@ pub(crate) struct GeneralView {
     pub defaults: Preferences,
     pub diagnostics: Vec<(Option<String>, Status)>,
     pub autostart: Option<bool>,
+    pub taskbar_supported: bool,
 }
 
 enum Document {
@@ -240,6 +244,7 @@ impl StateData {
             defaults,
             diagnostics,
             autostart: self.autostart,
+            taskbar_supported: crate::taskbar_strip::taskbar_supported(),
         }
     }
 }
@@ -470,6 +475,7 @@ fn publish(app: &AppHandle, view: &GeneralView) {
     if let Some(updater) = app.try_state::<crate::updater::UpdaterState>() {
         updater.automatic(view.effective.automatic_update_checks);
     }
+    crate::taskbar_strip::apply(app, &view.effective);
     let _ = app.emit("general-settings", view);
     if let Some(state) = app.try_state::<crate::commands::AppState>() {
         crate::tray::apply_presentation(app, &state.snapshot());
