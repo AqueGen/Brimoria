@@ -44,6 +44,13 @@ pub fn place(i: &PlaceInput) -> Option<Rect> {
     (room >= width + i.reserve).then_some(Rect { left, top: t.top, right: left + width, bottom: t.top + height })
 }
 
+const STRIP_WIDTH: i32 = 220;
+
+fn sizes(dpi: i32, taskbar_height: i32) -> ((i32, i32), i32, i32) {
+    let scale = |logical: i32| (logical * dpi + 48) / 96;
+    ((scale(STRIP_WIDTH), taskbar_height), scale(8), scale(48))
+}
+
 pub fn covers_monitor(window: Rect, monitor: Rect) -> bool {
     window.left <= monitor.left && window.top <= monitor.top && window.right >= monitor.right && window.bottom >= monitor.bottom
 }
@@ -137,6 +144,10 @@ impl Lifecycle {
         self.next()
     }
 
+    fn failed(&mut self) {
+        self.phase = Phase::Off;
+    }
+
     fn next(&mut self) -> Option<Action> {
         let (phase, action) = match (self.phase, self.want) {
             (Phase::Off, true) => (Phase::Creating, Action::Create),
@@ -153,7 +164,7 @@ pub(crate) use native::{apply, light_taskbar, mark_rendered, strip_rect};
 
 #[cfg(windows)]
 mod native {
-    use std::mem::{size_of, zeroed};
+    use std::mem::size_of;
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
@@ -167,24 +178,24 @@ mod native {
     };
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows_sys::Win32::UI::Shell::{
-        ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
-        SHQueryUserNotificationState,
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
     };
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+        GetWindowRect, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::{PCWSTR, w};
 
-    use super::{Action, Lifecycle, Lookup, Phase, PlaceInput, Rect, Worker, covers_monitor, place, taskbar_supported};
+    use super::{Action, Lifecycle, Lookup, Phase, PlaceInput, Rect, Worker, covers_monitor, place, sizes, taskbar_supported};
     use crate::general_settings::Preferences;
 
     const TICK: Duration = Duration::from_secs(1);
-    const STRIP_WIDTH: i32 = 220;
+    const RETRY: Duration = Duration::from_secs(5);
+    const STUCK_RECTS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3");
     const ADVANCED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
     const PERSONALIZE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 
@@ -238,23 +249,48 @@ mod native {
         let mut state = Lifecycle { phase: Phase::Off, want: false };
         let mut window: Option<WebviewWindow> = None;
         let mut worker: Option<mpsc::Sender<Msg>> = None;
-        while let Some(mut want) = rx.recv().await {
+        let mut retry = false;
+        loop {
+            let mut want = if retry {
+                match tokio::time::timeout(RETRY, rx.recv()).await {
+                    Ok(Some(want)) => want,
+                    Ok(None) => return,
+                    Err(_) => state.want,
+                }
+            } else {
+                match rx.recv().await {
+                    Some(want) => want,
+                    None => return,
+                }
+            };
             while let Ok(next) = rx.try_recv() {
                 want = next;
             }
+            retry = false;
             let mut action = state.request(want);
             while let Some(step) = action {
-                match step {
-                    Action::Create => window = create(&app, worker.get_or_insert_with(spawn_worker)),
-                    Action::Destroy => destroy(window.take(), worker.as_ref()).await,
+                let ok = match step {
+                    Action::Create => {
+                        window = create(&app, worker.get_or_insert_with(spawn_worker));
+                        window.is_some()
+                    }
+                    Action::Destroy => {
+                        destroy(&app, window.take(), worker.as_ref()).await;
+                        true
+                    }
+                };
+                if ok {
+                    action = state.done();
+                } else {
+                    state.failed();
+                    retry = true;
+                    action = None;
                 }
-                action = state.done();
             }
         }
     }
 
     fn create(app: &AppHandle, worker: &mpsc::Sender<Msg>) -> Option<WebviewWindow> {
-        RENDERED.store(false, SeqCst);
         let window = WebviewWindowBuilder::new(app, "taskbar", WebviewUrl::App("taskbar.html".into()))
             .visible(false)
             .focused(false)
@@ -274,20 +310,29 @@ mod native {
         };
         let hwnd = hwnd.0 as HWND;
         // SAFETY: hwnd belongs to the window built above, which is alive.
-        unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW as isize) };
+        unsafe {
+            let style = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style)
+        };
         let _ = worker.send(Msg::Start(hwnd as isize));
         Some(window)
     }
 
-    async fn destroy(window: Option<WebviewWindow>, worker: Option<&mpsc::Sender<Msg>>) {
+    async fn destroy(app: &AppHandle, window: Option<WebviewWindow>, worker: Option<&mpsc::Sender<Msg>>) {
         if let Some(worker) = worker {
             let (ack, stopped) = tokio::sync::oneshot::channel();
             if worker.send(Msg::Stop(ack)).is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), stopped).await;
+                let _ = stopped.await;
             }
         }
         if let Some(window) = window {
             let _ = window.destroy();
+        }
+        for _ in 0..100 {
+            if app.get_webview_window("taskbar").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         RENDERED.store(false, SeqCst);
     }
@@ -352,23 +397,24 @@ mod native {
             hide(strip);
             return;
         };
-        let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        if *shown != Some(rect) {
-            // SAFETY: plain Win32 calls on window handles; a stale handle only makes the call fail.
-            unsafe {
-                SetWindowPos(strip, HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)
-            };
-            *shown = Some(rect);
+        let shown = *SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        if shown != Some(rect) {
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+            // SAFETY: the strip is alive until this thread acks Stop; the async flag never waits on its thread.
+            unsafe { SetWindowPos(strip, HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, flags) };
+            *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some(rect);
         } else if tray_above(strip, tray) {
-            // SAFETY: plain Win32 calls on window handles; a stale handle only makes the call fail.
-            unsafe { SetWindowPos(strip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) };
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+            // SAFETY: the strip is alive until this thread acks Stop; the async flag never waits on its thread.
+            unsafe { SetWindowPos(strip, HWND_TOPMOST, 0, 0, 0, 0, flags) };
         }
     }
 
     fn hide(strip: HWND) {
-        if SHOWN.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
-            // SAFETY: plain Win32 call on a window handle; a stale handle only makes the call fail.
-            unsafe { ShowWindow(strip, SW_HIDE) };
+        let shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if shown.is_some() {
+            // SAFETY: the strip is alive until this thread acks Stop; ShowWindowAsync never waits on its thread.
+            unsafe { ShowWindowAsync(strip, SW_HIDE) };
         }
     }
 
@@ -388,14 +434,13 @@ mod native {
                 return None;
             }
             let monitor = rect_of(info.rcMonitor);
-            let mut bar: APPBARDATA = zeroed();
-            bar.cbSize = size_of::<APPBARDATA>() as u32;
-            let autohide = SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE != 0;
+            let mut stuck = [0u8; 64];
+            let autohide = read(STUCK_RECTS, w!("Settings"), RRF_RT_REG_BINARY, &mut stuck).is_none_or(|len| len <= 8 || stuck[8] & 1 != 0);
             let dpi = GetDpiForWindow(tray) as i32;
             if dpi == 0 {
                 return None;
             }
-            let scale = |logical: i32| (logical * dpi + 48) / 96;
+            let (strip, gap, reserve) = sizes(dpi, taskbar.bottom - taskbar.top);
             let rect = place(&PlaceInput {
                 taskbar,
                 monitor,
@@ -405,9 +450,9 @@ mod native {
                 widgets_enabled: dword(ADVANCED, w!("TaskbarDa")).unwrap_or(1) == 1,
                 widgets: worker.widgets,
                 start: worker.start,
-                strip: (scale(STRIP_WIDTH), taskbar.bottom - taskbar.top),
-                gap: scale(8),
-                reserve: scale(48),
+                strip,
+                gap,
+                reserve,
             })?;
             Some((tray, rect))
         }
@@ -455,23 +500,31 @@ mod native {
         Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
     }
 
+    fn read(key: PCWSTR, name: PCWSTR, kind: REG_ROUTINE_FLAGS, out: &mut [u8]) -> Option<usize> {
+        let mut size = out.len() as u32;
+        // SAFETY: out and size describe a buffer owned by the caller.
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, kind, null_mut(), out.as_mut_ptr().cast(), &mut size) };
+        (status == ERROR_SUCCESS).then_some(size as usize)
+    }
+
     fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
-        let mut value = 0u32;
-        let mut size = size_of::<u32>() as u32;
-        // SAFETY: value and size are valid out pointers sized for a REG_DWORD.
-        let status = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, null_mut(), (&raw mut value).cast(), &mut size)
-        };
-        (status == ERROR_SUCCESS).then_some(value)
+        let mut value = [0u8; 4];
+        read(key, name, RRF_RT_REG_DWORD, &mut value).map(|_| u32::from_ne_bytes(value))
     }
 
     fn automation(requests: mpsc::Receiver<Request>, found: mpsc::Sender<Msg>) {
         // SAFETY: initialises COM once for this thread, which owns every UIA object below.
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if init.is_err() {
+            eprintln!("brimoria: taskbar strip could not initialise COM: {init:?}");
+        }
         let mut client: Option<IUIAutomation2> = None;
+        let mut logged = false;
         for (generation, hwnd, rect) in requests {
             if client.is_none() {
-                client = connect().ok();
+                client = connect().inspect_err(|e| if !std::mem::replace(&mut logged, true) {
+                    eprintln!("brimoria: taskbar strip could not start UI Automation: {e}");
+                }).ok();
             }
             let result = client.as_ref().map(|client| find(client, hwnd)).unwrap_or_default();
             if found.send(Msg::Found(generation, hwnd, rect, result)).is_err() {
@@ -673,5 +726,36 @@ mod tests {
         assert_eq!(lifecycle.request(true), None);
         assert_eq!(lifecycle.done(), Some(Action::Create));
         assert_eq!(lifecycle.phase, Phase::Creating);
+    }
+
+    #[test]
+    fn on_before_destroyed_creates_once_after() {
+        let mut lifecycle = Lifecycle { phase: Phase::On, want: true };
+        assert_eq!(lifecycle.request(false), Some(Action::Destroy));
+        assert_eq!(lifecycle.request(true), None);
+        assert_eq!(lifecycle.request(true), None);
+        assert_eq!(lifecycle.done(), Some(Action::Create));
+        assert_eq!(lifecycle.done(), None);
+        assert_eq!(lifecycle.request(true), None);
+        assert_eq!(lifecycle.phase, Phase::On);
+    }
+
+    #[test]
+    fn failed_create_goes_off_and_retries() {
+        let mut lifecycle = Lifecycle { phase: Phase::Off, want: false };
+        assert_eq!(lifecycle.request(true), Some(Action::Create));
+        lifecycle.failed();
+        assert_eq!(lifecycle.phase, Phase::Off);
+        assert_eq!(lifecycle.request(true), Some(Action::Create));
+        assert_eq!(lifecycle.done(), None);
+        assert_eq!(lifecycle.phase, Phase::On);
+    }
+
+    #[test]
+    fn sizes_scale_at_150_percent() {
+        let (strip, gap, reserve) = sizes(144, 72);
+        assert_eq!((strip, gap, reserve), ((330, 72), 12, 72));
+        assert_eq!(sizes(96, 48), ((220, 48), 8, 48));
+        assert_eq!(place(&PlaceInput { strip, gap, reserve, ..owner() }), Some(r(249, 2088, 579, 2160)));
     }
 }
