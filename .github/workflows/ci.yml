@@ -24,7 +24,7 @@ jobs:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: node --test scripts/release-gate.check.mjs
+      - run: node --test scripts/release-gate.check.mjs scripts/site.check.mjs
       - run: pnpm build
       - run: cargo test
         working-directory: src-tauri
