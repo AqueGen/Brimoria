@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="title">Brimoria - switch Claude Code and Codex accounts</title>
+<meta name="description" data-i18n-content="metaDesc" content="A free tray app for Windows and macOS that shows the limits of all your Claude Code and Codex accounts and switches to the one with room left.">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="Brimoria - switch Claude Code and Codex accounts">
+<meta property="og:description" content="A free tray app for Windows and macOS that shows the limits of all your Claude Code and Codex accounts and switches to the one with room left.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://aquegen.github.io/Brimoria/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+<script>
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem("brimoria-site-lang"); } catch (e) {}
+    var pick = ["en", "uk", "ru"].indexOf(saved) >= 0 ? saved : null;
+    var list = navigator.languages || [navigator.language || ""];
+    for (var i = 0; !pick && i < list.length; i++) {
+      var p = String(list[i]).toLowerCase().split("-")[0];
+      if (p === "en" || p === "uk" || p === "ru") pick = p;
+    }
+    if (pick && pick !== "en") {
+      document.documentElement.lang = pick;
+      document.documentElement.classList.add("i18n-pending");
+    }
+  })();
+</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="#"><img src="favicon.png" alt="" width="28" height="28"><span>Brimoria</span></a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#download" data-i18n="nav.download">Download</a>
+      <a href="#features" data-i18n="nav.features">What it does</a>
+      <a href="#install" data-i18n="nav.install">Install</a>
+      <a href="#privacy" data-i18n="nav.privacy">Privacy</a>
+    </nav>
+    <div class="langs" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
+      <button type="button" data-lang="en" lang="en">EN</button>
+      <button type="button" data-lang="uk" lang="uk">UK</button>
+      <button type="button" data-lang="ru" lang="ru">RU</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero wrap" id="download">
+    <div class="hero-text">
+      <h1 data-i18n="hero.title">All your Claude Code and Codex accounts in one tray icon</h1>
+      <p class="lead" data-i18n="hero.lead">Brimoria shows the 5-hour and weekly limits of every account you saved and switches to another one in one click, or by itself when the current account runs low.</p>
+      <p class="version"><span data-i18n="hero.version">Latest version:</span> <strong id="version"></strong></p>
+      <p class="free" data-i18n="dl.free">Free and open source, MIT licence.</p>
+      <figure class="hero-strip">
+        <img src="img/strip.png" width="600" height="96" data-i18n-alt="alt.strip" alt="Brimoria strip on the Windows taskbar with Claude and Codex limits">
+        <figcaption data-i18n="shots.strip">Taskbar strip (Windows 11, off by default): the 5-hour and weekly limit of each provider next to the clock.</figcaption>
+      </figure>
+    </div>
+    <div class="downloads">
+      <p class="dl-status" data-i18n="dl.failed" hidden>Could not load the latest version. The buttons open the releases page on GitHub.</p>
+      <div class="dl-group" data-os="windows">
+        <h2 data-i18n="dl.windowsTitle">Windows 10 and 11</h2>
+        <a class="btn pri" data-asset="exe" href="https://github.com/AqueGen/Brimoria/releases/latest"><span data-i18n="dl.exe">Download installer (.exe)</span><small class="file"></small></a>
+        <a class="btn" data-asset="msi" href="https://github.com/AqueGen/Brimoria/releases/latest"><span data-i18n="dl.msi">MSI package</span><small class="file"></small></a>
+      </div>
+      <div class="dl-group" data-os="mac">
+        <h2 data-i18n="dl.macTitle">macOS</h2>
+        <div class="pair">
+          <a class="btn" data-asset="dmgArm" href="https://github.com/AqueGen/Brimoria/releases/latest"><span data-i18n="dl.macArm">Apple Silicon (M1+)</span><small class="file"></small></a>
+          <a class="btn" data-asset="dmgIntel" href="https://github.com/AqueGen/Brimoria/releases/latest"><span data-i18n="dl.macIntel">Intel</span><small class="file"></small></a>
+        </div>
+        <p class="note" data-i18n="dl.macHint">Not sure? Apple menu > About This Mac: "Chip" means Apple Silicon, "Processor" means Intel.</p>
+        <p class="note warn" data-i18n="dl.macCodex">On macOS only Codex accounts are supported for now. Claude Code accounts need Windows.</p>
+      </div>
+      <p class="dl-foot"><a href="https://github.com/AqueGen/Brimoria/releases" data-i18n="dl.all">All files and older versions on GitHub</a></p>
+    </div>
+  </section>
+
+  <section class="wrap problem">
+    <h2 data-i18n="problem.title">Why</h2>
+    <ul class="cards">
+      <li data-i18n="problem.1">You have more than one Claude Code or Codex subscription, and one of them runs out in the middle of work.</li>
+      <li data-i18n="problem.2">Checking which account still has room means opening several pages.</li>
+      <li data-i18n="problem.3">Switching by hand means signing out and back in.</li>
+    </ul>
+  </section>
+
+  <section class="wrap shots">
+    <h2 data-i18n="shots.title">What it looks like</h2>
+    <p class="zoom-hint" data-i18n="shots.zoom">Swipe a wide image sideways or tap it to open it full size.</p>
+    <div class="shot-row">
+    <figure class="shot-main">
+      <a href="img/main.png"><img src="img/main.png" width="1400" height="752" loading="lazy" data-i18n-alt="alt.main" alt="Brimoria main window with Claude Code and Codex accounts and their limits"></a>
+      <figcaption data-i18n="shots.main">Main window: every account with its 5-hour and weekly limit and reset time.</figcaption>
+    </figure>
+      <figure>
+        <img src="img/popup.png" width="480" height="630" loading="lazy" data-i18n-alt="alt.popup" alt="Brimoria tray popup with account limits">
+        <figcaption data-i18n="shots.popup">Tray popup: limits and switching without opening the window.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="wrap" id="features">
+    <h2 data-i18n="features.title">What it does</h2>
+    <ul class="features">
+      <li data-i18n="f.limits">Shows the 5-hour and weekly limits of every saved Claude Code and Codex account, with reset times.</li>
+      <li data-i18n="f.switch">Switches the active account from the tray or the main window. Best picks the account with the most limit left; other modes rotate through accounts or use the one whose weekly limit resets soonest.</li>
+      <li data-i18n="f.auto">Switches by itself when the active account reaches a threshold (90% by default), with a pause and safety checks.</li>
+      <li data-i18n="f.tray">The tray icon shows a number: how full the busiest limit is.</li>
+      <li data-i18n="f.notify">Notifies you at 80% usage, after automatic switches, when limits recover, and when a sign-in fails.</li>
+      <li data-i18n="f.resets">Reminds you about reset credits before they expire.</li>
+      <li data-i18n="f.history">Keeps a limit history with charts and a forecast.</li>
+      <li data-i18n="f.langs">Interface in English, Ukrainian and Russian. Every setting has an info button.</li>
+    </ul>
+  </section>
+
+  <section class="wrap" id="install">
+    <h2 data-i18n="install.title">Install</h2>
+    <div class="cols">
+      <div class="col" data-os="windows">
+        <h3 data-i18n="install.winTitle">Windows</h3>
+        <ol>
+          <li data-i18n="install.win1">Run the installer you downloaded.</li>
+          <li data-i18n="install.win2">The installer is not code-signed, so Windows SmartScreen may show "Windows protected your PC". Click More info, then Run anyway.</li>
+        </ol>
+      </div>
+      <div class="col" data-os="mac">
+        <h3 data-i18n="install.macTitle">macOS</h3>
+        <ol>
+          <li data-i18n="install.mac1">Open the .dmg and drag Brimoria to Applications.</li>
+          <li data-i18n="install.mac2">The app is not notarized, so macOS blocks the first start. Open System Settings > Privacy &amp; Security, find the message about Brimoria, click Open Anyway and confirm.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="note" data-i18n="install.updates">Once installed, Brimoria updates itself. Updates are signed, and the app installs only updates signed by this project's key.</p>
+  </section>
+
+  <section class="wrap" id="privacy">
+    <h2 data-i18n="privacy.title">Privacy</h2>
+    <ul class="features">
+      <li data-i18n="p.local">Account credentials stay on your computer. Brimoria never sends them anywhere except to the provider they belong to.</li>
+      <li data-i18n="p.network">Brimoria talks only to the account providers (Anthropic for Claude usage, the local Codex CLI for Codex) and to GitHub for update checks.</li>
+      <li data-i18n="p.telemetry">The app has no telemetry and no analytics. Settings > Data erases all Brimoria data from the computer.</li>
+      <li data-i18n="p.site">This page has no analytics either. It is hosted on GitHub Pages, which logs visitor IP addresses.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <a href="https://github.com/AqueGen/Brimoria" data-i18n="footer.source">Source code</a>
+    <a href="https://github.com/AqueGen/Brimoria/blob/main/LICENSE" data-i18n="footer.licence">MIT licence</a>
+    <a href="https://github.com/AqueGen/Brimoria/releases" data-i18n="footer.releases">Releases</a>
+    <p data-i18n="footer.independent">Brimoria is an independent project. It is not affiliated with Anthropic or OpenAI.</p>
+  </div>
+</footer>
+</body>
+</html>
