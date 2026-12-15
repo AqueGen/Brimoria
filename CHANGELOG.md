@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/AqueGen/Brimoria/compare/v0.3.0...v0.3.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **login:** let Claude sign-in finish in the CLI tab without a code ([#15](https://github.com/AqueGen/Brimoria/issues/15)) ([c5bd47d](https://github.com/AqueGen/Brimoria/commit/c5bd47d55f967813972830e8242f633e96a8589f))
+* taskbar strip no longer blinks when switching apps ([#13](https://github.com/AqueGen/Brimoria/issues/13)) ([3f024bd](https://github.com/AqueGen/Brimoria/commit/3f024bd0bf47ea9ac836e1a6b0b3ad75e4fdf999))
+
 ## [0.3.0](https://github.com/AqueGen/Brimoria/compare/v0.2.0...v0.3.0) (2026-12-15)
 
 
