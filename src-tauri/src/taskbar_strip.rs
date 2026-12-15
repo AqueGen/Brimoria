@@ -122,8 +122,8 @@ impl Worker {
         if generation != self.generation || self.taskbar != Some(hwnd) || self.rect != Some(rect) {
             return false;
         }
-        self.widgets = result.widgets;
-        self.start = result.start;
+        self.widgets = result.widgets.or(self.widgets);
+        self.start = result.start.or(self.start);
         true
     }
 }
@@ -206,11 +206,12 @@ mod native {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowRect, GetWindowThreadProcessId, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, HWND_TOPMOST, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::{PCWSTR, w};
@@ -235,6 +236,7 @@ mod native {
         Stop(tokio::sync::oneshot::Sender<()>),
         Found(u64, isize, Rect, Lookup),
         Gone(isize),
+        Kick,
     }
 
     enum Event {
@@ -395,7 +397,9 @@ mod native {
         let (tx, rx) = mpsc::channel();
         let (lookups, requests) = mpsc::channel();
         let found = tx.clone();
+        let _ = KICK.set(tx.clone());
         std::thread::spawn(move || automation(requests, found));
+        std::thread::spawn(foreground_hook);
         std::thread::spawn(move || run(rx, lookups));
         tx
     }
@@ -442,6 +446,7 @@ mod native {
                         STRIP.store(0, SeqCst);
                     }
                 }
+                Some(Msg::Kick) => next = Instant::now(),
                 Some(Msg::Found(generation, hwnd, rect, result)) => {
                     if worker.accept(generation, hwnd, rect, result) {
                         next = Instant::now();
@@ -457,6 +462,29 @@ mod native {
                     }
                     next = Instant::now() + TICK;
                 }
+            }
+        }
+    }
+
+    static KICK: OnceLock<mpsc::Sender<Msg>> = OnceLock::new();
+
+    unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        if let Some(kick) = KICK.get() {
+            let _ = kick.send(Msg::Kick);
+        }
+    }
+
+    fn foreground_hook() {
+        // SAFETY: the hook and its message loop live on this thread for the life of the process.
+        unsafe {
+            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            if SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(on_foreground), 0, 0, flags).is_null() {
+                eprintln!("brimoria: taskbar strip could not watch the foreground window");
+                return;
+            }
+            let mut msg = std::mem::zeroed::<MSG>();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&msg);
             }
         }
     }
@@ -548,7 +576,10 @@ mod native {
             let foreground = GetForegroundWindow();
             let mut class = [0u16; 32];
             let len = GetClassNameW(foreground, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-            let shell = matches!(String::from_utf16_lossy(&class[..len]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd");
+            let shell = matches!(
+                String::from_utf16_lossy(&class[..len]).as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow"
+            );
             !shell && window_rect(foreground).is_some_and(|rect| covers_monitor(rect, monitor))
         }
     }
@@ -796,6 +827,19 @@ mod tests {
         worker.on_taskbar(2, rect);
         assert_eq!((worker.widgets, worker.start), (None, None));
         assert!(worker.lookup().is_some());
+    }
+
+    #[test]
+    fn failed_refresh_keeps_last_rects() {
+        let mut worker = Worker::default();
+        let rect = r(0, 2088, 3840, 2160);
+        let (generation, hwnd, _) = looking(&mut worker, 1, rect);
+        assert!(worker.accept(generation, hwnd, rect, found()));
+        assert!(worker.accept(generation, hwnd, rect, Lookup { widgets: None, start: None }));
+        assert_eq!((worker.widgets, worker.start), (found().widgets, found().start));
+        let moved = Lookup { widgets: found().widgets, start: Some(r(1100, 2088, 1172, 2160)) };
+        assert!(worker.accept(generation, hwnd, rect, moved));
+        assert_eq!(worker.start, moved.start);
     }
 
     #[test]
