@@ -22,6 +22,9 @@ test("Claude fixture exposes browser and paste-code controls without displaying 
     emit("claude-login-prompt", { kind: "browser", url });
     emit("claude-login-prompt", { kind: "code" });
   });
+  expect(screen.getByRole("status").textContent).toContain("no code needed");
+  const fallback = screen.getByText("Browser did not open or shows a code?").closest("details")!;
+  expect(fallback.open).toBe(false);
   expect(screen.getByText(url)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Open in browser" }));
   expect(call).toHaveBeenLastCalledWith("open_claude_login_url");
