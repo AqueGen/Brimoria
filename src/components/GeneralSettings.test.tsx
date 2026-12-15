@@ -12,6 +12,18 @@ const setup = () => {
   return { edit, input: screen.getByRole("textbox", { name: t("general.resetReminderDays") }) as HTMLInputElement };
 };
 
+test("taskbar toggle appears only when supported and explains itself", async () => {
+  const props = (taskbarSupported: boolean) => ({ current: { ...defaultGeneralView, taskbarSupported }, edit: vi.fn(), recover: vi.fn() }) as unknown as Parameters<typeof GeneralSettings>[0];
+  const { unmount } = render(<GeneralSettings {...props(false)} />);
+  expect(screen.queryByRole("switch", { name: t("general.showTaskbarStrip") })).toBeNull();
+  unmount();
+  render(<GeneralSettings {...props(true)} />);
+  expect(screen.getByRole("switch", { name: t("general.showTaskbarStrip") })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: t("help.about", { setting: t("general.showTaskbarStrip") }) }));
+  expect(screen.getByText(t("general.helpTaskbarStrip"), { exact: false })).toBeTruthy();
+  expect(t("general.helpTaskbarStrip")).toBe("Shows the current limits of the active Claude and Codex accounts on the taskbar, next to the weather. Works with a centered taskbar on the main monitor. Hidden in fullscreen apps and when the taskbar hides itself.");
+});
+
 test("reset reminder days show the default and save a sorted list", async () => {
   const { edit, input } = setup();
   expect(input.value).toBe("7, 3, 1");

@@ -13,6 +13,7 @@ export interface GeneralPreferences {
   popupShortcut: string;
   recordRequestDiagnostics: boolean;
   resetReminderDays: number[];
+  showTaskbarStrip: boolean;
 }
 
 export interface GeneralView {
@@ -21,6 +22,7 @@ export interface GeneralView {
   defaults: GeneralPreferences;
   diagnostics: [keyof GeneralPreferences | null, string][];
   autostart: boolean | null;
+  taskbarSupported: boolean;
 }
 
 export const defaultGeneral: GeneralPreferences = {
@@ -33,6 +35,7 @@ export const defaultGeneral: GeneralPreferences = {
   popupShortcut: "Ctrl+Alt+B",
   recordRequestDiagnostics: false,
   resetReminderDays: [7, 3, 1],
+  showTaskbarStrip: false,
 };
 
 export const defaultGeneralView: GeneralView = {
@@ -41,6 +44,7 @@ export const defaultGeneralView: GeneralView = {
   defaults: defaultGeneral,
   diagnostics: [],
   autostart: null,
+  taskbarSupported: false,
 };
 
 export function activeProviders(view: GeneralPreferences["providerView"], order: readonly Service[] = ["codex", "claude"]): readonly Service[] {

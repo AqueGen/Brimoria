@@ -86,7 +86,7 @@ export function GeneralSettings({ current, edit, recover }: ReturnType<typeof us
       </select>;
     return row(field, label, `${help} ${t("general.noQuota")}`, name(String(current.defaults[field])), control, name(currentValue));
   };
-  const toggle = (field: "maskIdentities" | "automaticUpdateChecks" | "recordRequestDiagnostics" | "autostart", label: string, help: string) => {
+  const toggle = (field: "maskIdentities" | "automaticUpdateChecks" | "recordRequestDiagnostics" | "autostart" | "showTaskbarStrip", label: string, help: string) => {
     const value = currentValue(field);
     const onOff = (on: string | boolean | number[] | undefined | null) => t(on == null ? "details.unknown" : on ? "general.on" : "general.off");
     return row(field, label, help, onOff(defaultValue(field)), value == null
@@ -124,6 +124,7 @@ export function GeneralSettings({ current, edit, recover }: ReturnType<typeof us
     {toggle("maskIdentities", t("general.maskIdentities"), `${t("general.helpMask")} ${t("general.noQuota")}`)}
     {choice("language", t("general.helpLanguage"), [["system", t("general.system")], ["en", "English"], ["uk", "Українська"], ["ru", "Русский"]])}
     {toggle("automaticUpdateChecks", t("general.automaticUpdateChecks"), `${t("general.helpUpdates")} ${t("general.noQuota")}`)}
+    {current.taskbarSupported && toggle("showTaskbarStrip", t("general.showTaskbarStrip"), t("general.helpTaskbarStrip"))}
     {row("popupShortcut", t("general.popupShortcut"), `${t("general.helpShortcut")} ${t("general.noQuota")}`, current.defaults.popupShortcut,
       <input aria-label={t("general.popupShortcut")} value={shortcut ?? values.popupShortcut} maxLength={48} disabled={pending || readOnly} onChange={event => setShortcut(event.target.value)}
         onBlur={() => { if (shortcut !== undefined && shortcut !== values.popupShortcut) void change("popupShortcut", shortcut); }}

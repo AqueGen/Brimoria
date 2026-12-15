@@ -16,6 +16,7 @@ mod local_reset;
 pub mod poller;
 pub mod store;
 mod support;
+mod taskbar_strip;
 mod usage_logs;
 pub mod tray;
 pub mod updater;
@@ -321,7 +322,9 @@ pub fn run() {
                 }
                 Err(issue) => general.initialise_shortcut(Err(issue)),
             }}
+            let initial = general.view().effective;
             app.manage(general);
+            taskbar_strip::apply(app.handle(), &initial);
             app.manage(support::Trace::load(data.join("request-trace.json")));
             tray::build(app.handle())?;
             if let Some(main) = app.get_webview_window("main") {

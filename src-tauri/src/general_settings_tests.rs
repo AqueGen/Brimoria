@@ -45,6 +45,18 @@ fn reset_reminder_days_default_validate_and_store_sorted() {
 }
 
 #[test]
+fn show_taskbar_strip_defaults_off_and_accepts_bool() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("general.json");
+    std::fs::write(&path, br#"{"version":1}"#).unwrap();
+    let settings = GeneralSettings::load(path);
+    assert!(!settings.view().effective.show_taskbar_strip);
+    assert_eq!(settings.edit(0, "showTaskbarStrip", Some(json!("yes"))), Err(Status::InvalidValue));
+    assert!(!settings.view().effective.show_taskbar_strip);
+    assert!(settings.edit(0, "showTaskbarStrip", Some(json!(true))).unwrap().effective.show_taskbar_strip);
+}
+
+#[test]
 fn invalid_privacy_and_unreadable_schema_shield_without_replacing_the_file() {
     let root = tempfile::tempdir().unwrap();
     for (index, input) in [

@@ -32,7 +32,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   if (cmd === "get_general_settings" || cmd === "update_general_settings" || cmd === "recover_general_settings") {
     const { defaultGeneralView } = await import("./presentation");
     const key = "brimoria-fixture-general";
-    const fallback = { ...defaultGeneralView, autostart: true };
+    const fallback = { ...defaultGeneralView, autostart: true, taskbarSupported: true };
     const previous = JSON.parse(localStorage.getItem(key) ?? "null") ?? (devState() === "settings-recovery"
       ? { ...fallback, diagnostics: [[null, "damagedFile"]], effective: { ...fallback.effective, maskIdentities: true } }
       : fallback);
