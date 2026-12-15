@@ -40,6 +40,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Uk, "unknown") => "невідомо",
         (Lang::Ru, "unknown") => "неизвестно",
         (_, "unknown") => "unknown",
+        (Lang::Uk, "week") => "тиж",
+        (Lang::Ru, "week") => "нед",
+        (_, "week") => "wk",
         (Lang::Uk, "open") => "Відкрити Brimoria",
         (Lang::Uk, "refresh") => "Оновити",
         (Lang::Uk, "quit") => "Вийти",
@@ -54,6 +57,15 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (_, "no_active") => "Brimoria - Codex: no active account",
         _ => "",
     }
+}
+
+pub(crate) fn weekday(lang: Lang, day: chrono::Weekday) -> &'static str {
+    let names = match lang {
+        Lang::En => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        Lang::Uk => ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"],
+        Lang::Ru => ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
+    };
+    names[day.num_days_from_monday() as usize]
 }
 
 pub fn error_text(lang: Lang, raw: &str) -> String {

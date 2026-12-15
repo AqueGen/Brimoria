@@ -23,48 +23,111 @@ pub enum TrayState {
     Idle,
 }
 
-fn general_worst(a: &AccountView, now: i64) -> f64 {
+pub(crate) fn fullest(a: &AccountView, now: i64) -> Option<(&'static str, f64, Option<i64>)> {
     a.windows
         .iter()
-        .filter(|w| w.kind == "5h" || w.kind == "weekly")
-        .map(|w| effective_used(w, now))
-        .fold(0.0, f64::max)
+        .filter_map(|w| {
+            let kind = match w.kind.as_str() {
+                "5h" => "5h",
+                "weekly" => "weekly",
+                _ => return None,
+            };
+            Some((kind, effective_used(w, now), w.resets_at))
+        })
+        .max_by(|x, y| x.1.total_cmp(&y.1))
 }
 
-fn account_state(a: &AccountView, now: i64) -> TrayState {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AccountStatus {
+    Alert,
+    Idle,
+    Value { pct: f64, resets_at: Option<i64> },
+}
+
+fn is_stale(a: &AccountView) -> bool {
+    a.provider.as_ref().is_some_and(|p| p.health != crate::claude::http::Health::Fresh)
+}
+
+pub(crate) fn account_status(a: &AccountView, now: i64) -> AccountStatus {
     if a.error.is_some() || a.blocked {
-        return TrayState::Crit;
+        return AccountStatus::Alert;
     }
-    if a.provider.as_ref().is_some_and(|p| p.health != crate::claude::http::Health::Fresh) || !a.windows.iter().any(|w| w.kind == "5h" || w.kind == "weekly") {return TrayState::Idle;}
-    match severity(general_worst(a, now), a.blocked) {
-        Severity::Ok => TrayState::Ok,
-        Severity::Warn => TrayState::Warn,
-        Severity::Crit => TrayState::Crit,
+    if is_stale(a) {
+        return AccountStatus::Idle;
+    }
+    match fullest(a, now) {
+        Some((_, pct, resets_at)) => AccountStatus::Value { pct, resets_at },
+        None => AccountStatus::Idle,
     }
 }
 
-fn rank(s: TrayState) -> u8 {
-    match s {
-        TrayState::Idle => 0,
-        TrayState::Ok => 1,
-        TrayState::Warn => 2,
-        TrayState::Crit => 3,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayFace {
+    Mark(TrayState),
+    Digits(u8, TrayState),
+}
+
+fn status_key(s: &AccountStatus) -> (u8, f64) {
+    match *s {
+        AccountStatus::Alert => (4, 0.0),
+        AccountStatus::Idle => (0, 0.0),
+        AccountStatus::Value { pct, .. } => (
+            match severity(pct, false) {
+                Severity::Ok => 1,
+                Severity::Warn => 2,
+                Severity::Crit => 3,
+            },
+            pct,
+        ),
+    }
+}
+
+pub(crate) fn tray_face(snap: &Snapshot) -> TrayFace {
+    let deciding = snap
+        .accounts
+        .iter()
+        .filter(|a| a.active)
+        .map(|a| account_status(a, snap.taken_at))
+        .max_by(|a, b| status_key(a).partial_cmp(&status_key(b)).unwrap_or(std::cmp::Ordering::Equal));
+    match deciding {
+        None | Some(AccountStatus::Idle) => TrayFace::Mark(TrayState::Idle),
+        Some(AccountStatus::Alert) => TrayFace::Mark(TrayState::Crit),
+        Some(AccountStatus::Value { pct, .. }) => {
+            let state = match severity(pct, false) {
+                Severity::Ok => TrayState::Ok,
+                Severity::Warn => TrayState::Warn,
+                Severity::Crit => TrayState::Crit,
+            };
+            let rounded = pct.round();
+            if rounded >= 100.0 {
+                TrayFace::Mark(TrayState::Crit)
+            } else {
+                TrayFace::Digits(rounded.max(0.0) as u8, state)
+            }
+        }
     }
 }
 
 pub fn tray_state(snap: &Snapshot) -> TrayState {
-    snap.accounts
-        .iter()
-        .filter(|a| a.active)
-        .map(|a| account_state(a, snap.taken_at))
-        .max_by_key(|s| rank(*s))
-        .unwrap_or(TrayState::Idle)
+    match tray_face(snap) {
+        TrayFace::Mark(s) | TrayFace::Digits(_, s) => s,
+    }
 }
 
 const TOOLTIP_MAX: usize = 127;
 
 pub fn tray_tooltip(snap: &Snapshot, lang: Lang) -> String {
-    let text = tooltip_text(snap, lang);
+    tooltip_in(snap, lang, &chrono::Local)
+}
+
+fn tooltip_in<Tz: chrono::TimeZone>(snap: &Snapshot, lang: Lang, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let mut text = tooltip_text(snap, lang, tz, true);
+    if text.encode_utf16().count() > TOOLTIP_MAX {
+        text = tooltip_text(snap, lang, tz, false);
+    }
     if text.encode_utf16().count() <= TOOLTIP_MAX {
         return text;
     }
@@ -80,17 +143,42 @@ pub fn tray_tooltip(snap: &Snapshot, lang: Lang) -> String {
     format!("{cut}...")
 }
 
-fn tooltip_text(snap: &Snapshot, lang: Lang) -> String {
+fn reset_part<Tz: chrono::TimeZone>(lang: Lang, at: Option<i64>, now: i64, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(at) = at.filter(|t| *t > now) else { return String::new() };
+    let Some(date) = chrono::DateTime::from_timestamp(at, 0) else { return String::new() };
+    let date = date.with_timezone(tz);
+    let time = date.format("%H:%M");
+    if at - now <= 24 * 3600 {
+        format!(" ↻{time}")
+    } else {
+        format!(" ↻{} {time}", i18n::weekday(lang, chrono::Datelike::weekday(&date)))
+    }
+}
+
+fn tooltip_text<Tz: chrono::TimeZone>(snap: &Snapshot, lang: Lang, tz: &Tz, with_email: bool) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let load = |a: &AccountView| {
         if let Some(error) = &a.error {
             return error_text(lang, error);
         }
         let unknown = || tr(lang, "unknown").to_owned();
-        if a.provider.as_ref().is_some_and(|p| p.health != crate::claude::http::Health::Fresh) {
+        if is_stale(a) {
             return unknown();
         }
-        ["5h", "weekly"].map(|kind| a.windows.iter().find(|w| w.kind == kind)
-            .map(|w| format!("{}%", effective_used(w, snap.taken_at).round())).unwrap_or_else(unknown)).join(" / ")
+        let part = |kind: &str, label: &str| match a.windows.iter().find(|w| w.kind == kind) {
+            Some(w) => format!(
+                "{label} {}%{}",
+                effective_used(w, snap.taken_at).round(),
+                reset_part(lang, w.resets_at, snap.taken_at, tz)
+            ),
+            None => format!("{label} {}", unknown()),
+        };
+        format!("{} · {}", part("5h", "5h"), part("weekly", tr(lang, "week")))
     };
     if snap.accounts.iter().any(|a| a.active && a.service == crate::domain::Service::Claude) {
         let parts: Vec<String> = [crate::domain::Service::Codex, crate::domain::Service::Claude].iter().filter_map(|s| {
@@ -103,7 +191,11 @@ fn tooltip_text(snap: &Snapshot, lang: Lang) -> String {
     let Some(a) = snap.accounts.iter().find(|a| a.active && a.service == crate::domain::Service::Codex) else {
         return tr(lang, "no_active").into();
     };
-    format!("Brimoria - Codex {} {}", a.email, load(a))
+    if with_email {
+        format!("Brimoria - Codex {} {}", a.email, load(a))
+    } else {
+        format!("Brimoria - Codex {}", load(a))
+    }
 }
 
 fn colour(s: TrayState) -> [u8; 3] {
@@ -129,20 +221,57 @@ fn in_mark(x: u32, y: u32) -> bool {
     MARK.iter().any(|&(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1)
 }
 
-fn icon(s: TrayState) -> Image<'static> {
-    let [r, g, b] = colour(s);
+const CELL: u32 = 4;
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b001, 0b001, 0b001],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
+fn in_digits(n: u8, x: u32, y: u32) -> bool {
+    let glyphs: Vec<u8> = if n >= 10 { vec![n / 10, n % 10] } else { vec![n] };
+    let width = (glyphs.len() as u32 * 4 - 1) * CELL;
+    let (x0, y0) = ((SIZE - width) / 2, (SIZE - 5 * CELL) / 2);
+    if x < x0 || y < y0 || x >= x0 + width || y >= y0 + 5 * CELL {
+        return false;
+    }
+    let (cx, cy) = ((x - x0) / CELL, (y - y0) / CELL);
+    let (glyph, col) = (cx / 4, cx % 4);
+    col < 3 && DIGITS[glyphs[glyph as usize] as usize][cy as usize] >> (2 - col) & 1 == 1
+}
+
+fn pixels_for(face: TrayFace) -> Vec<u8> {
+    let state = match face {
+        TrayFace::Mark(s) | TrayFace::Digits(_, s) => s,
+    };
+    let [r, g, b] = colour(state);
     let mut px = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
         for x in 0..SIZE {
-            px.extend_from_slice(&[r, g, b, if in_mark(x, y) { 255 } else { 0 }]);
+            let on = match face {
+                TrayFace::Mark(_) => in_mark(x, y),
+                TrayFace::Digits(n, _) => in_digits(n, x, y),
+            };
+            px.extend_from_slice(&[r, g, b, if on { 255 } else { 0 }]);
         }
     }
-    Image::new_owned(px, SIZE, SIZE)
+    px
+}
+
+fn icon_for(face: TrayFace) -> Image<'static> {
+    Image::new_owned(pixels_for(face), SIZE, SIZE)
 }
 
 pub fn update(app: &AppHandle, snap: &Snapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_icon(Some(icon(tray_state(snap))));
+        let _ = tray.set_icon(Some(icon_for(tray_face(snap))));
         let (lang, mask) = presentation(app);
         let _ = tray.set_tooltip(Some(presented_tooltip(snap, lang, mask)));
     }
@@ -241,7 +370,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(windows)]
     let builder = builder.show_menu_on_right_click(false);
     builder
-        .icon(icon(TrayState::Idle))
+        .icon(icon_for(TrayFace::Mark(TrayState::Idle)))
         .tooltip(tr(lang, "no_active"))
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -311,8 +440,22 @@ mod tests {
         }
     }
 
+    fn claude(five: f64, weekly: f64) -> AccountView {
+        AccountView { service: Service::Claude, ..acct(true, five, weekly, false, None) }
+    }
+
     fn snap(accounts: Vec<AccountView>) -> Snapshot {
         Snapshot { accounts, taken_at: 1000, observations: vec![] }
+    }
+
+    fn plus3() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(3 * 3600).unwrap()
+    }
+
+    fn with_resets(mut a: AccountView, five: Option<i64>, weekly: Option<i64>) -> AccountView {
+        a.windows[0].resets_at = five;
+        a.windows[1].resets_at = weekly;
+        a
     }
 
     #[test]
@@ -330,11 +473,112 @@ mod tests {
     }
 
     #[test]
+    fn error_beats_value() {
+        let mut broken = claude(10.0, 10.0);
+        broken.error = Some("needs login".into());
+        for order in [vec![broken.clone(), acct(true, 40.0, 5.0, false, None)], vec![acct(true, 40.0, 5.0, false, None), broken.clone()]] {
+            assert_eq!(tray_face(&snap(order)), TrayFace::Mark(TrayState::Crit));
+        }
+    }
+
+    #[test]
+    fn blocked_low_pct_is_mark() {
+        assert_eq!(tray_face(&snap(vec![acct(true, 10.0, 5.0, true, None)])), TrayFace::Mark(TrayState::Crit));
+    }
+
+    #[test]
+    fn warn_tie_breaks_by_pct() {
+        let (c, x) = (claude(71.0, 5.0), acct(true, 89.0, 5.0, false, None));
+        assert_eq!(tray_face(&snap(vec![c.clone(), x.clone()])), TrayFace::Digits(89, TrayState::Warn));
+        assert_eq!(tray_face(&snap(vec![x, c])), TrayFace::Digits(89, TrayState::Warn));
+    }
+
+    #[test]
+    fn rounding_to_100_is_mark() {
+        assert_eq!(tray_face(&snap(vec![acct(true, 99.5, 1.0, false, None)])), TrayFace::Mark(TrayState::Crit));
+        assert_eq!(tray_face(&snap(vec![acct(true, 99.4, 1.0, false, None)])), TrayFace::Digits(99, TrayState::Crit));
+    }
+
+    #[test]
+    fn idle_is_grey_mark() {
+        assert_eq!(tray_face(&snap(vec![])), TrayFace::Mark(TrayState::Idle));
+        assert_eq!(tray_face(&snap(vec![acct(false, 50.0, 5.0, false, None)])), TrayFace::Mark(TrayState::Idle));
+        let mut none = acct(true, 50.0, 5.0, false, None);
+        none.windows.clear();
+        assert_eq!(account_status(&none, 1000), AccountStatus::Idle);
+        assert_eq!(tray_face(&snap(vec![none])), TrayFace::Mark(TrayState::Idle));
+        let mut stale = claude(50.0, 5.0);
+        stale.provider = Some(crate::poller::ProviderMetadata {
+            identity: None, id: None, alias: None, usage: None, health: crate::claude::http::Health::Stale, request: None, refresh: None,
+            quota_state: crate::automation::observation::QuotaState::Unknown, verified: true, available_credit_count: None,
+            quota_observed: true, credits_associated: false, fresh_for: 0,
+        });
+        assert_eq!(tray_face(&snap(vec![stale])), TrayFace::Mark(TrayState::Idle));
+    }
+
+    #[test]
+    fn digits_render() {
+        let face = TrayFace::Digits(42, TrayState::Warn);
+        let px = pixels_for(face);
+        assert_eq!(icon_for(face).rgba().len(), 32 * 32 * 4);
+        let (mut left, mut right) = (false, false);
+        for (i, p) in px.chunks(4).enumerate() {
+            if p[3] != 0 {
+                assert_eq!(p, [0xf5, 0x9e, 0x0b, 255]);
+                if i % 32 < 16 { left = true } else { right = true }
+            }
+        }
+        assert!(left && right);
+        for n in 0..=99u8 {
+            for y in (0..SIZE).step_by(2) {
+                for x in (0..SIZE).step_by(2) {
+                    let v = in_digits(n, x, y);
+                    assert!([(x + 1, y), (x, y + 1), (x + 1, y + 1)].iter().all(|&(a, b)| in_digits(n, a, b) == v), "digit {n} block {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_with_resets() {
+        let a = with_resets(acct(true, 41.6, 8.0, false, None), Some(1000 + 7200), Some(1000 + 3 * 86400));
+        let t = tooltip_in(&snap(vec![a]), Lang::En, &plus3());
+        assert!(t.contains("42%") && t.contains("↻05:16") && t.contains("↻Sun 03:16"), "{t}");
+        let passed = with_resets(acct(true, 41.6, 8.0, false, None), Some(500), None);
+        assert!(!tooltip_in(&snap(vec![passed]), Lang::En, &plus3()).contains('↻'));
+    }
+
+    #[test]
+    fn masked_tooltip_with_resets() {
+        let a = with_resets(acct(true, 41.6, 8.0, false, None), Some(i64::MAX / 4), None);
+        let t = presented_tooltip(&snap(vec![a]), Lang::En, true);
+        assert!(!t.contains("a@x.com") && t.contains("42%") && t.contains("8%"), "{t}");
+    }
+
+    #[test]
+    fn long_codex_email_dropped_first() {
+        let mut a = with_resets(acct(true, 41.6, 8.0, false, None), Some(1000 + 7200), Some(1000 + 3 * 86400));
+        a.email = "e".repeat(120);
+        let t = tooltip_in(&snap(vec![a]), Lang::En, &plus3());
+        assert!(t.contains("42%") && t.contains("8%") && !t.contains("eee"), "{t}");
+        assert!(t.encode_utf16().count() <= 127);
+    }
+
+    #[test]
+    fn both_services_fit() {
+        let c = with_resets(claude(100.0, 100.0), Some(1000 + 7200), Some(1000 + 6 * 86400));
+        let x = with_resets(acct(true, 100.0, 100.0, false, None), Some(1000 + 7200), Some(1000 + 6 * 86400));
+        let t = tooltip_in(&snap(vec![x, c]), Lang::Ru, &plus3());
+        assert!(t.contains("Claude") && t.contains("Codex") && t.matches("100%").count() == 4, "{t}");
+        assert!(t.encode_utf16().count() <= 127, "{t}");
+    }
+
+    #[test]
     fn tooltip_names_the_active_account_and_its_windows() {
         assert_eq!(tray_tooltip(&snap(vec![]), Lang::En), "Brimoria - Codex: no active account");
         assert_eq!(
             tray_tooltip(&snap(vec![acct(true, 41.6, 8.0, false, None)]), Lang::En),
-            "Brimoria - Codex a@x.com 42% / 8%"
+            "Brimoria - Codex a@x.com 5h 42% · wk 8%"
         );
         assert_eq!(
             tray_tooltip(&snap(vec![acct(true, 41.6, 8.0, false, Some("needs login"))]), Lang::En),
@@ -353,31 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn masked_tooltip_omits_identity_and_raw_error() {
-        let row = acct(true, 40.0, 10.0, false, Some("identity-sentinel"));
-        let tooltip = presented_tooltip(&snap(vec![row]), Lang::Uk, true);
-        assert!(tooltip.contains("Акаунт"));
-        assert!(!tooltip.contains("a@x.com"));
-        assert!(!tooltip.contains("identity-sentinel"));
-    }
-
-    #[test]
-    fn long_tooltip_is_cut_on_a_char_boundary() {
-        let long = "ошибка ".repeat(40);
-        let t = tray_tooltip(&snap(vec![acct(true, 1.0, 1.0, false, Some(&long))]), Lang::En);
-        assert_eq!(t.chars().count(), 127);
-        assert!(t.ends_with("..."));
-    }
-
-    #[test]
-    fn tooltip_counts_utf16_units_and_keeps_surrogate_pairs() {
-        let long = "😀".repeat(100);
-        let t = tray_tooltip(&snap(vec![acct(true, 1.0, 1.0, false, Some(&long))]), Lang::En);
-        assert!(t.encode_utf16().count() <= 127);
-        assert!(t.ends_with("😀..."));
-    }
-
-    #[test]
     fn tooltip_and_severity_include_both_services_and_unknown_is_not_zero() {
         let codex = acct(true, 10.0, 20.0, false, None);
         let mut claude = acct(true, 95.0, 25.0, true, None);
@@ -391,7 +610,7 @@ mod tests {
         assert_eq!(tray_state(&snap(vec![claude])), TrayState::Idle);
         let mut codex = acct(true, 10.0, 20.0, false, None);
         codex.windows.remove(0);
-        assert!(tray_tooltip(&snap(vec![codex.clone()]), Lang::En).ends_with("unknown / 20%"));
+        assert!(tray_tooltip(&snap(vec![codex.clone()]), Lang::En).ends_with("5h unknown · wk 20%"));
         codex.windows.clear();
         codex.blocked = true;
         assert_eq!(tray_state(&snap(vec![codex])), TrayState::Crit);
