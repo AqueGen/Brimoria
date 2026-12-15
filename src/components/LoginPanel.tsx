@@ -40,6 +40,7 @@ export function LoginPanel({
   const [details, setDetails] = useState(false);
   const [phase, setPhase] = useState("waiting_for_browser");
   const [claudeUrl, setClaudeUrl] = useState<string>();
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [needsCode, setNeedsCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
@@ -100,7 +101,7 @@ export function LoginPanel({
   const status = latest === "Starting device code sign-in" ? t("login.starting")
     : !latest || latest === "Waiting for sign-in..." ? t("login.waiting") : latest;
   const claudeStatus = phase === "verifying" ? t("login.verifying")
-    : claudeUrl ? t("login.browser") : needsCode ? t("login.claudeNoLink") : t("login.waitingForLink");
+    : claudeUrl || needsCode ? t("login.browser") : t("login.waitingForLink");
 
   const openBrowser = async () => {
     setFeedback(undefined);
@@ -140,19 +141,25 @@ export function LoginPanel({
   return (
     <div className="login-panel">
       <h3>{t(service === "claude" ? "login.claudeTitle" : "login.title")}</h3>
-      {service === "claude" && claudeUrl && !error && phase !== "verifying" && <>
-        <code className="claude-login-url mono" title={claudeUrl}>{claudeUrl}</code>
-        <div className="panel-actions">
-          <button className="btn pri" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>
-          <button className="btn" onClick={() => void copyLink()}>{t("login.copyLink")}</button>
+      {service === "claude" && !error && <p className="quiet status" role="status">{claudeStatus}</p>}
+      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen}>
+        <summary onClick={event => { event.preventDefault(); setFallbackOpen(open => !open); }}>{t("login.claudeFallback")}</summary>
+        <div className="claude-login-fallback-body">
+        {claudeUrl && <>
+          <code className="claude-login-url mono" title={claudeUrl}>{claudeUrl}</code>
+          <div className="panel-actions">
+            <button className="btn" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>
+            <button className="btn" onClick={() => void copyLink()}>{t("login.copyLink")}</button>
+          </div>
+        </>}
+        {needsCode && <form className="claude-login-code" onSubmit={event => { event.preventDefault(); void submitCode(); }}>
+          <label>{t("login.pasteClaudeCode")}
+            <input ref={codeInput} type="password" autoComplete="off" maxLength={2048} required readOnly={submitting} />
+          </label>
+          <button className="btn" disabled={submitting}>{t("login.submitClaudeCode")}</button>
+        </form>}
         </div>
-      </>}
-      {service === "claude" && needsCode && !error && phase !== "verifying" && <form className="claude-login-code" onSubmit={event => { event.preventDefault(); void submitCode(); }}>
-        <label>{t("login.pasteClaudeCode")}
-          <input ref={codeInput} type="password" autoComplete="off" maxLength={2048} required readOnly={submitting} />
-        </label>
-        <button className="btn" disabled={submitting}>{t("login.submitClaudeCode")}</button>
-      </form>}
+      </details>}
       {service === "codex" && url && (
         <div className="kv">
           <span className="k">{t("login.open")}</span>
@@ -171,7 +178,7 @@ export function LoginPanel({
           </button>
         </div>
       )}
-      {!error && (service !== "claude" || claudeStatus) && <p className="quiet status" role="status">{service === "claude" ? claudeStatus : masked ? t("login.waiting") : status}</p>}
+      {!error && service !== "claude" && <p className="quiet status" role="status">{masked ? t("login.waiting") : status}</p>}
       {details && !masked && <pre className="log mono">{text}</pre>}
       {feedback && <p className={feedback.error ? "err" : "quiet"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       {error && <p className="err" role="alert">{masked && service !== "claude" ? t("login.failed") : error}</p>}

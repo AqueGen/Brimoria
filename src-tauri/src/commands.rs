@@ -873,16 +873,7 @@ fn emitter(app: &AppHandle) -> Emit {
                 app.emit("login-done", p)
             }
             LoginEvent::Progress(p) => app.emit("login-progress", p),
-            LoginEvent::ClaudePrompt(prompt) => {
-                if let claude_login::Prompt::Browser { url } = &prompt {
-                    let app = app.clone();
-                    let url = url.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let _ = app.opener().open_url(url, None::<&str>);
-                    });
-                }
-                app.emit_to("main", "claude-login-prompt", prompt)
-            }
+            LoginEvent::ClaudePrompt(prompt) => app.emit_to("main", "claude-login-prompt", prompt),
         };
     })
 }
