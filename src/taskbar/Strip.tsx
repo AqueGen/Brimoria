@@ -18,6 +18,7 @@ export function Strip() {
   const [now, setNow] = useState(() => Date.now() / 1000);
   const painted = useRef(false);
   const sent = useRef(false);
+  const pollRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     let live = true;
@@ -33,18 +34,24 @@ export function Strip() {
       } catch {}
       if (live) setNow(Date.now() / 1000);
     };
+    pollRef.current = poll;
     void poll();
     const id = setInterval(() => void poll(), 2000);
-    const raf = requestAnimationFrame(() => {
-      painted.current = true;
-      void poll();
-    });
     return () => {
       live = false;
       clearInterval(id);
-      cancelAnimationFrame(raf);
     };
   }, []);
+
+  const hasView = view !== null;
+  useEffect(() => {
+    if (!hasView || painted.current) return;
+    const raf = requestAnimationFrame(() => {
+      painted.current = true;
+      void pollRef.current();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [hasView]);
 
   useEffect(() => {
     const theme = view?.theme ?? "dark";
@@ -64,8 +71,9 @@ export function Strip() {
     );
   });
 
+  if (!view) return null;
   return (
-    <div className="strip" onClick={() => void call("taskbar_click").catch(() => {})}>
+    <div className="taskbar-strip" onClick={() => void call("taskbar_click").catch(() => {})}>
       {cells.length ? cells : <div className="p"><span>Brimoria —</span></div>}
     </div>
   );

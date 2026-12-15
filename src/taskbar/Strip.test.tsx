@@ -75,9 +75,11 @@ test("light theme and click", async () => {
   expect(call).toHaveBeenCalledWith("taskbar_click");
 });
 
-test("rendered is true once after the first successful poll", async () => {
-  view = { theme: "dark", providers: [P("Claude", 10, "ok", null)] };
+test("rendered is true once, only after a view has been painted", async () => {
   await mount();
+  expect(document.body.textContent).toBe("");
+  view = { theme: "dark", providers: [P("Claude", 10, "ok", null)] };
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
   await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
   const flags = call.mock.calls.filter((c) => c[0] === "taskbar_view").map((c) => (c[1] as { rendered: boolean }).rendered);
   expect(flags.filter(Boolean)).toHaveLength(1);
