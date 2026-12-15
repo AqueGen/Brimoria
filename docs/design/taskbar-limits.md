@@ -61,7 +61,7 @@ C. Child of `Shell_TrayWnd` via `SetParent` / owner link. Rejected: cross-proces
 - `fullest(a, now) -> Option<(kind, pct, resets_at)>`: the 5h/weekly window with the highest `effective_used`. `general_worst` is replaced by it (one rule for "which window").
 - Each active account gets a status: Error/Blocked (Crit, no number), Idle (stale health or no 5h/weekly window), or Value(pct) with severity from `severity(pct)`.
 - The deciding account is the max by (rank, raw pct): Crit-without-number beats everything, then higher severity, then higher pct. Number and colour come from that one account.
-- Render: Value -> round first; 100 or more -> the existing mark in red; else digits 0-99 in the severity colour. Error/Blocked -> red mark. Idle or no active account -> grey mark.
+- Render: Value -> round first; 100 or more -> the existing mark in red; else digits 0-99 in the severity colour. Severity is taken from the rounded value (69.6 shows 70 in amber), so the digit and its colour never disagree; the raw value only breaks ties between accounts. Tray colours use darker variants on a light system theme. Error/Blocked -> red mark. Idle or no active account -> grey mark.
 - Digits: bitmap font drawn into the 32x32 RGBA icon, two digits fill the width. Test at 16 px (existing halving test) and look at 24 px on the owner's 150 % machine in the visual gate; add a 24 px variant only if it smears.
 - Tooltip per active account: `Claude 5h 72% ↻14:30 · wk 40% ↻Mon 09:00`; Codex first as today; email only where today's rules show it; masking unchanged. When the text exceeds 127 units, drop the email first, then cut. Reset text: within 24 h `HH:MM`, otherwise weekday + `HH:MM`; missing or passed reset -> no reset part.
 - Accepted limit: if the presentation changes while Explorer is down, tray-icon can replay the previous tooltip after the restart until the next snapshot update (at most one poll interval).
@@ -85,7 +85,7 @@ C. Child of `Shell_TrayWnd` via `SetParent` / owner link. Rejected: cross-proces
 
 ### Placement (`taskbar_strip.rs`, Windows only)
 
-Gates (strip hidden and setting hidden if they fail): Windows build >= 22000. Runtime gates (strip hidden): `TaskbarAl` = 1 (centered); taskbar on the bottom edge of the primary monitor; auto-hide off (`ABM_GETSTATE`); not fullscreen.
+Gates (strip hidden and setting hidden if they fail): Windows build >= 22000. Runtime gates (strip hidden): `TaskbarAl` = 1 (centered); taskbar on the bottom edge of the primary monitor; auto-hide off (primary monitor work area reaches the monitor bottom; no message to Explorer); not fullscreen.
 
 - Tick every 1 s on a dedicated thread, cheap Win32 only: `Shell_TrayWnd` HWND and rect, primary monitor, auto-hide, theme, fullscreen.
 - Fullscreen: hide when `SHQueryUserNotificationState` returns `QUNS_RUNNING_D3D_FULL_SCREEN` or `QUNS_PRESENTATION_MODE`, or when the foreground window (not the desktop or shell windows) covers the whole primary monitor. `QUNS_BUSY` alone means fullscreen on some monitor: hide only if the foreground-rect check also says primary. Other values: no effect.
