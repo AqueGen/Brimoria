@@ -82,8 +82,10 @@ test("a rejection that arrives before the code write resolves keeps the retry al
   render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
   const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
   act(() => emit("claude-login-prompt", { kind: "code" }));
+  await user.click(screen.getByText("No sign-in tab opened, or it asks for a code?"));
   await user.type(screen.getByLabelText("Paste the code from Claude if the browser shows one"), "bad-code");
   await user.click(screen.getByRole("button", { name: "Submit code" }));
+  expect(call).toHaveBeenLastCalledWith("submit_claude_login_code", { code: "bad-code" });
   act(() => emit("claude-login-prompt", { kind: "rejected" }));
   await act(async () => resolveWrite());
   expect(screen.getByRole("alert").textContent).toContain("did not accept");
