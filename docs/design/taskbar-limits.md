@@ -69,18 +69,18 @@ C. Child of `Shell_TrayWnd` via `SetParent` / owner link. Rejected: cross-proces
 ### Strip data (Rust)
 
 - `TaskbarView { providers: [ { name: "Claude"|"Codex", pct: Option<u8>, severity: "ok"|"warn"|"crit"|"idle", resetsAt: Option<i64> } ] }`, built from the snapshot with the same per-account status as the tray. Providers without an active account are left out. No identities, no error text.
-- Commands only for the strip: `taskbar_view()` (initial value) and `taskbar_click()` (toggle popup).
-- Updates: `emit_to("taskbar", "taskbar-view", view)` on every snapshot, only while the strip exists.
-- Command scope: `build.rs` switches to `tauri_build::Attributes::app_manifest(AppManifest::commands(&[...all registered commands...]))`; `capabilities/default.json` allows all existing commands for `main` and `popup` (behaviour unchanged); a new `capabilities/taskbar.json` for window `taskbar` allows only `core:event:allow-listen`, `allow-taskbar-view`, `allow-taskbar-click`.
+- Commands only for the strip: `taskbar_view(rendered)` (current view plus taskbar theme; `rendered` reports the first paint) and `taskbar_click()` (toggle popup).
+- Updates: the page polls `taskbar_view` every 2 s. The strip has no event permission, because `core:event:allow-listen` cannot be limited by event name and the global `snapshot` event carries identities.
+- Command scope: `build.rs` switches to `tauri_build::Attributes::app_manifest(AppManifest::commands(&[...all registered commands, fixture commands included...]))`; `capabilities/default.json` allows all existing commands for `main` and `popup` (behaviour unchanged); a new `capabilities/taskbar.json` for window `taskbar` allows exactly `allow-taskbar-view` and `allow-taskbar-click`.
 
 ### Strip window
 
 - Label `taskbar`, `taskbar.html` (new Vite input), built at runtime with `WebviewWindowBuilder` (not in `tauri.conf.json`, so macOS never gets it): `visible(false)`, `focused(false)`, `focusable(false)`, `decorations(false)`, `transparent(true)`, `shadow(false)`, `skip_taskbar(true)`, `always_on_top(true)`, `resizable(false)`.
-- Lifecycle: created when the setting turns on (and at startup if it is on), destroyed when it turns off. Creation never runs inside the synchronous settings command: it is spawned on an async task. The frontend awaits `backendReady()` as the other entries do.
+- Lifecycle: created when the setting turns on (and at startup if it is on), destroyed when it turns off. Creation never runs inside the synchronous settings command: it is spawned on an async task. The page does not call `backendReady()`; `taskbar_view` returns null until the backend is ready.
 - After `build()`, the window is driven only by native Win32 calls: add `WS_EX_TOOLWINDOW` once (out of Alt+Tab; also not bound to a virtual desktop), then `SetWindowPos(HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)` to show and `ShowWindow(SW_HIDE)` to hide. No Tauri `show`, `hide`, `set_*` calls on it, because tao would rebuild the styles or flip visibility behind our back.
 - First show only after the first render and a valid placement (no white flash).
 - Size: fixed, for the longest text (`Claude 100%  Codex 100%`) at the current DPI, computed once per DPI; content left-aligned. Height = taskbar height.
-- Content: line 1 `Claude 72%` `Codex 40%`, values in severity colours; line 2 `↻14:30` (within 24 h) or `↻2d 5h`; unknown -> `—` grey; no providers -> `Brimoria —`. Text and severity palette follow the taskbar theme (`SystemUsesLightTheme`, read on each tick), not the app theme. Font Segoe UI Variable at the weather's size. A 60 s local timer refreshes relative times and applies "reset passed -> 0 %", as the popup does.
+- Content: line 1 `Claude 72%` `Codex 40%`, values in severity colours; line 2 `↻14:30` (within 24 h) or `↻2d 5h`; unknown -> `—` grey; no providers -> `Brimoria —`. Text and severity palette follow the taskbar theme (`SystemUsesLightTheme`, read on each tick), not the app theme. Font Segoe UI Variable at the weather's size. Each 2 s poll re-renders relative times and applies "reset passed -> 0 %", as the popup does.
 - Click: `taskbar_click` -> toggle the popup (same 250 ms guard as the tray), placed above the strip (new anchor argument for `show_popup`).
 
 ### Placement (`taskbar_strip.rs`, Windows only)
