@@ -865,6 +865,6 @@ mod tests {
         let (strip, gap, reserve) = sizes(144, 72);
         assert_eq!((strip, gap, reserve), ((420, 72), 12, 72));
         assert_eq!(sizes(96, 48), ((280, 48), 8, 48));
-        assert_eq!(place(&PlaceInput { strip, gap, reserve, ..owner() }), Some(r(249, 2088, 579, 2160)));
+        assert_eq!(place(&PlaceInput { strip, gap, reserve, ..owner() }), Some(r(249, 2088, 669, 2160)));
     }
 }
