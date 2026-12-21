@@ -232,7 +232,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
         )}
       </div>
       {error && <p className="pmsg crit-t" role="alert">{masked && !backups ? t("action.unavailable") : error}
-        {backups && <button type="button" className="btn small" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}</p>}
+        {backups && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}</p>}
       <CodexRestartNotice />
       <footer className="pft">
         <span className="quiet popup-updated">{snapshot.takenAt > 0 && t("ui.updatedAt", { time: hhmm(snapshot.takenAt) })}</span>
