@@ -125,8 +125,8 @@
 .redesign .ledger-state > .chip, .redesign .ledger-state > .chip > span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .redesign .ledger-state > .chip { border-radius: 10px; line-height: 1.2; padding-block: 2px; }
 .redesign .ledger-state > .act-t { flex: none; }
-.ledger-updated { display: flex; align-items: center; gap: 3px; min-width: 0; font-size: 12px; }
-.ledger-updated > .ui-icon { flex: none; width: 12px; height: 12px; }
+.ledger-updated { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; margin-left: 4px; }
+.ledger-updated > .ui-icon { flex: none; width: 13px; height: 13px; }
 .ledger-ago { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-model, .ledger-resets { display: none; }
 .ledger-row.head > span { white-space: nowrap; }

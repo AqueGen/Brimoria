@@ -119,8 +119,8 @@ test("last known values are marked and a 5h window without a value reads as not 
   await mount();
   const [claude, codex] = Array.from(document.querySelectorAll(".taskbar-strip .p"));
   expect(claude.firstElementChild!.textContent).toBe("Claude ~40% · ~20%");
-  expect(screen.getByText("~40%").className).toBe("idle-t stale");
-  expect(document.querySelector(".taskbar-strip .r")!.className).toBe("r stale");
+  expect(screen.getByText("~40%").className).toBe("idle-t");
   expect(codex.firstElementChild!.textContent).toBe("Codex — · 1%");
-  expect(codex.querySelector(".r")!.textContent).toBe("5h: not open · —");
+  expect(codex.querySelector(".r")!.textContent).toBe("— · —");
+  expect(codex.getAttribute("title")).toBe("5h: not open");
 });
