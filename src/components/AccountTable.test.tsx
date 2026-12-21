@@ -346,11 +346,22 @@ test("no resets line without credits", () => {
   expect(screen.queryByText(/available/)).toBeNull();
 });
 
-test("stale data shows a stale chip with the time", () => {
+test("stale data shows a quiet updated line, not a chip", () => {
   const updated = NOW - 600;
-  renderTable([acct({ updatedAt: updated })]);
-  expect(screen.getByText("updated 10 minutes ago")).toBeTruthy();
-  expect(screen.getByTestId("row-k").getAttribute("data-stale")).toBe("true");
+  renderTable([acct({ updatedAt: updated, active: true, saved: true })]);
+  const row = screen.getByTestId("row-k");
+  expect(row.querySelector(".ledger-updated .sr-only")?.textContent).toBe("updated 10 minutes ago");
+  expect(row.querySelector(".ledger-updated .ledger-ago")?.textContent).toBe("10 min");
+  expect(row.querySelector(".stale-chip")).toBeNull();
+  expect(row.textContent).toContain("Active");
+  expect(row.getAttribute("data-stale")).toBe("true");
+});
+
+test("a window past its reset reads 0% and says it was reset", () => {
+  renderTable([acct({ updatedAt: NOW - 600, windows: [{ kind: "5h", usedPercent: 70, resetsAt: NOW - 60 }, { kind: "weekly", usedPercent: 20, resetsAt: NOW + 86400 }] })]);
+  const cell = screen.getByTestId("row-k").querySelector(".ledger-session")!;
+  expect(cell.querySelector(".pct")?.textContent).toBe("0%");
+  expect(cell.querySelector(".reset")?.textContent).toBe("reset");
 });
 
 test("fresh data has no stale chip", () => {
@@ -490,7 +501,7 @@ test("rate-limited account keeps its last values and its active badge with no ex
   expect(row.textContent).toContain("34%");
   expect(row.textContent).toContain("Active");
   expect(row.querySelector(".stale-chip, .crit-t")).toBeNull();
-  expect(row.querySelector(".ledger-updated")?.textContent).toMatch(/^updated /);
+  expect(row.querySelector(".ledger-updated .sr-only")?.textContent).toMatch(/^updated /);
 });
 
 test("row menu is a floating menu: arrows move, Escape closes and returns focus", async () => {
@@ -533,7 +544,7 @@ test("a 5h window Anthropic reports without a value reads as not open, not as mi
     provider: { id: "i", alias: null, identity: null, health: "fresh", request: null, refresh: null,
       usage: { usage_allowed: null, windows: [{ kind: "5h", used_percent: null, resets_at: null, active: null }, { kind: "weekly", used_percent: 1, resets_at: NOW + 86400, active: true }] } } })]);
   const row = screen.getByTestId("row-k");
-  expect(row.textContent).toContain("No open window");
+  expect(row.querySelector(".ledger-session .reset")?.textContent).toBe("No open window");
   expect(row.textContent).not.toContain("No data yet");
   expect(row.textContent).toContain("1%");
 });
@@ -551,6 +562,7 @@ test("after a restart or a 429 the last journal values show with when they were 
     renderTable([limited({ active: true, saved: true, updatedAt: NOW - 1500, windows: [{ kind: "5h", usedPercent: 40, resetsAt: NOW + 3600 }, { kind: "weekly", usedPercent: 20, resetsAt: NOW + 86400 }] })]);
     const row = screen.getByTestId("row-k");
     expect(row.textContent).toContain("40%");
-    expect(row.querySelector(".ledger-updated")?.textContent).toBe("обновлено 25 минут назад");
+    expect(row.querySelector(".ledger-updated .sr-only")?.textContent).toBe("обновлено 25 минут назад");
+    expect(row.querySelector(".ledger-updated .ledger-ago")?.textContent).toBe("25 мин");
   } finally { setLang("en"); }
 });

@@ -73,14 +73,14 @@ export function Strip() {
             {p.windows.map((w, i) => (
               <span key={i}>
                 {i > 0 && " · "}
-                <span className={`${w.severity}-t${p.stale ? " stale" : ""}`}>{w.pct == null ? "–" : `${p.stale ? "~" : ""}${w.pct}%`}</span>
+                {w.pct == null ? <span>—</span> : <span className={p.stale ? "idle-t stale" : `${w.severity}-t`}>{`${p.stale ? "~" : ""}${w.pct}%`}</span>}
               </span>
             ))}
           </span>
         ) : (
           <span className={`${p.severity}-t`}>{`${p.name} —`}</span>
         )}
-        <span className="r">{resets}</span>
+        <span className={p.stale ? "r stale" : "r"}>{resets}</span>
       </div>
     );
   });

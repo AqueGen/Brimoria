@@ -52,6 +52,13 @@ export function span(seconds: number) {
   return [t("ui.hoursShort", { n: hours }), rest ? t("ui.minutesShort", { n: rest }) : ""].filter(Boolean).join(" ");
 }
 
+export function age(at: number, now: number) {
+  const elapsed = Math.max(0, now - at);
+  if (elapsed < 3600) return span(elapsed);
+  if (elapsed < 86400) return t("ui.hoursShort", { n: Math.floor(elapsed / 3600) });
+  return dayMonth(at);
+}
+
 export function usageWindowLabel(kind: string) {
   const model = kind.startsWith("weekly:") ? kind.slice("weekly:".length) : "";
   if (model) return t("usage.weeklyModel", { model: model === "unknown" ? t("details.unknown") : model });

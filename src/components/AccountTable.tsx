@@ -47,13 +47,16 @@ function Cells({
   threshold?: number;
   unopened?: boolean;
 }) {
-  if (!w) return <span className={`ph unread ledger-${column}`}>{t(unopened ? "ui.noOpenWindow" : "ui.noData")}</span>;
-  const level = barLevel(w.usedPercent, false);
-  const full = w.resetsAt == null ? undefined : resetTime(w.resetsAt, takenAt, w.kind === "5h");
+  if (!w && unopened) return <span className={`quota-cell ledger-${column}`}><span className="quota-meter"><span className="reset">{t("ui.noOpenWindow")}</span></span></span>;
+  if (!w) return <span className={`ph unread ledger-${column}`}>{t("ui.noData")}</span>;
+  const passed = w.resetsAt != null && w.resetsAt <= takenAt;
+  const used = passed ? 0 : w.usedPercent;
+  const level = barLevel(used, false);
+  const full = w.resetsAt == null ? undefined : passed ? t("ui.resetDone") : resetTime(w.resetsAt, takenAt, w.kind === "5h");
   return (
     <span className={`quota-cell ledger-${column}`}>
-      <span className="quota-meter"><span className={`pct mono ${level}-t${stale ? " dim" : ""}`}>{Math.round(w.usedPercent)}%</span>
-        <UsageBar percent={w.usedPercent} blocked={false} threshold={threshold} /></span>
+      <span className="quota-meter"><span className={`pct mono ${level}-t${stale ? " dim" : ""}`}>{Math.round(used)}%</span>
+        <UsageBar percent={used} blocked={false} threshold={threshold} /></span>
       {full && <span className="reset" title={full}>{full}</span>}
     </span>
   );
@@ -91,7 +94,7 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
   const [confirm, setConfirm] = useState(false);
   const [position, setPosition] = useState("");
   const placement = enrollmentPosition(position, order?.view);
-  const { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable, staleText } = accountHealth(a, takenAt);
+  const { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable, staleText, updatedShort } = accountHealth(a, takenAt);
   const canSwitch = !unusable && !a.active && !a.disabled && pending === null;
   const back = showUsage && !stale ? backAt(a) : null;
   const detail = message && !needsLogin && !stale && !showUsage ? message : null;
@@ -105,6 +108,7 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
   const unopened = a.service === "claude" && a.provider?.health === "fresh" && !!a.provider.usage
     && !a.provider.usage.windows.some(w => w.kind === "5h" && w.used_percent != null);
   const limitedOnly = rateLimited && !w5 && !wk && !unopened;
+  const updatedOnly = stale && !rateLimited && message === staleText;
   const sev = severity(rateLimited ? { ...a, error: null } : a);
   const hasDetails = a.saved || (a.service === "codex" && (a.credits.length > 0 || !!a.provider?.availableCreditCount));
 
@@ -220,7 +224,7 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
           </span>
           <span className="ledger-state">
           {isPending ? <span className="chip">{t("row.switching")}</span> :
-            message && !detail && !rateLimited ? <span className={stale ? "chip stale-chip" : "chip crit-t account-health"} title={stale && lastSuccessText ? t("health.lastSuccess", { date: lastSuccessText }) : message}>
+            message && !detail && !rateLimited && !updatedOnly ? <span className={stale ? "chip stale-chip" : "chip crit-t account-health"} title={stale && lastSuccessText ? t("health.lastSuccess", { date: lastSuccessText }) : message}>
               {needsLogin && <Icon name="lock" />}<span title={message}>{needsLogin ? t("ui.signInNeeded") : message}</span>
             </span> :
             a.disabled ? <span className="chip">{t("row.disabled")}</span> :
@@ -228,7 +232,10 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
             a.blocked && !stale ? <span className="chip crit-t">{t("row.quotaBlocked")}</span> :
             a.active && a.saved ? <span className="chip act-t"><Icon name="check" />{t("row.active")}</span> :
             a.provider?.alias && <span className="quiet truncate" title={a.email}>{a.email}</span>}
-          {rateLimited && !limitedOnly && <span className="quiet ledger-updated" title={message ?? undefined}>{staleText}</span>}
+          {(updatedOnly || (rateLimited && !limitedOnly)) && <span className="quiet ledger-updated"
+            title={rateLimited ? `${staleText} · ${message}` : lastSuccessText ? t("health.lastSuccess", { date: lastSuccessText }) : staleText}>
+            <Icon name="history" /><span className="sr-only">{staleText}</span><span className="ledger-ago" aria-hidden="true">{updatedShort}</span>
+          </span>}
           </span>
         </span>
         {showUsage && !limitedOnly ? <>
