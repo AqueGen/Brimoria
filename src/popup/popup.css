@@ -45,3 +45,5 @@ body:has(.popup) { background: var(--footer); }
 .pempty { padding: 20px 14px; text-align: center; color: var(--sub); background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .pempty-providers { display: flex; justify-content: center; gap: 6px; }
 .ptitle { color: var(--fg); font-weight: 600; font-size: 15px; }
+.pmsg .pmsg-action { display: block; margin-top: 6px; }
+.pmsg .pmsg-title { display: block; }

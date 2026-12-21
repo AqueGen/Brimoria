@@ -26,6 +26,7 @@ pub(crate) enum AccountError {
     PreservationFailed,
     VerificationFailed,
     RecoveryRequired,
+    BackupPending,
     Store,
     AlreadySaved,
 }
@@ -43,6 +44,7 @@ impl std::fmt::Display for AccountError {
                 "Claude activation could not be verified; previous login restored"
             }
             Self::RecoveryRequired => "Claude recovery is required before retrying",
+            Self::BackupPending => "claude.backupPending",
             Self::Store => "Claude account store unavailable",
             Self::AlreadySaved => "order.alreadySaved",
         })
@@ -158,7 +160,7 @@ impl ClaudeAccounts {
             Ok(())
         }).await.map_err(|_| AccountError::RecoveryRequired)?
     }
-    fn pending_activation(&self) -> Result<(), AccountError> {
+    pub(crate) fn pending_activation(&self) -> Result<(), AccountError> {
         match std::fs::read_dir(self.store.root.join("recovery/refresh")) {
             Ok(entries) => {
                 for entry in entries {
@@ -170,7 +172,10 @@ impl ClaudeAccounts {
                         manifest["state"].as_str(),
                         Some("invalid_grant" | "invalid_client")
                     ) {
-                        return Err(AccountError::RecoveryRequired);
+                        let complete = manifest["version"] == 1
+                            && manifest["state"] == "pending"
+                            && entry.path().join("successor").is_file();
+                        return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
                     }
                 }
             }
@@ -180,8 +185,9 @@ impl ClaudeAccounts {
         let unclaimed = self.store.root.join("recovery/unclaimed");
         match std::fs::read_dir(&unclaimed) {
             Ok(mut entries) => {
-                if entries.next().is_some() {
-                    return Err(AccountError::RecoveryRequired);
+                if let Some(entry) = entries.next() {
+                    let complete = entry.is_ok_and(|e| super::credentials::CredentialDocument::read(&e.path().join("credentials")).is_ok());
+                    return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -195,7 +201,8 @@ impl ClaudeAccounts {
                         super::credentials::read_object(&entry.path().join("manifest.json"))
                             .map_err(|_| AccountError::RecoveryRequired)?;
                     if !matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")) {
-                        return Err(AccountError::RecoveryRequired);
+                        let complete = manifest["version"] == 1 && manifest["phase"].is_string();
+                        return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
                     }
                 }
             }
@@ -299,7 +306,7 @@ impl ClaudeAccounts {
         if !locks.healthy() {
             return Err(AccountError::PreservationFailed);
         }
-        Err(AccountError::RecoveryRequired)
+        Err(AccountError::BackupPending)
     }
     async fn save_inner(&self, alias: Option<&str>, new_only: bool) -> Result<StoredAccount, AccountError> {
         self.clear(None)?;
@@ -1099,7 +1106,7 @@ pub(crate) mod tests {
         let before = fs::read(&a.live.credentials).unwrap();
         assert_eq!(
             a.switch_to(target.key).await,
-            Err(AccountError::RecoveryRequired)
+            Err(AccountError::BackupPending)
         );
         assert!(fs::read(&a.live.credentials).unwrap() == before);
         assert_eq!(
@@ -1108,6 +1115,14 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+        assert_eq!(a.pending_activation(), Err(AccountError::BackupPending));
+    }
+    #[test]
+    fn an_interrupted_unclaimed_copy_is_not_reported_as_a_waiting_backup() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, _) = setup(t.path(), 2);
+        fs::create_dir_all(a.store.root.join("recovery/unclaimed").join(uuid::Uuid::new_v4().to_string())).unwrap();
+        assert_eq!(a.pending_activation(), Err(AccountError::RecoveryRequired));
     }
     #[tokio::test]
     async fn missing_live_home_can_activate_a_verified_target() {

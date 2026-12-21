@@ -963,6 +963,21 @@ pub(crate) fn get_automation_activity(state: State<'_, AppState>) -> [Automation
 }
 
 #[tauri::command]
+pub async fn claude_switch_blocked(state: State<'_, AppState>) -> Result<Option<bool>, String> {
+    let Ok(_permit) = state.operation() else { return Ok(None) };
+    let Ok(accounts) = state.claude_accounts() else { return Ok(Some(false)) };
+    let _gate = accounts.coordinator.gate.lock().await;
+    let Ok(_lease) = crate::claude::refresh::OperationLease::acquire(&state.store) else { return Ok(None) };
+    let check = accounts.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || check.pending_activation()).await.map_err(|_| "action.unavailable")?;
+    Ok(match result {
+        Ok(()) => Some(false),
+        Err(crate::claude::accounts::AccountError::BackupPending) => Some(true),
+        Err(_) => None,
+    })
+}
+
+#[tauri::command]
 pub async fn list_recovery(state: State<'_, AppState>) -> Result<Vec<crate::recovery::RecoveryEntry>, String> {
     let _permit = state.operation().map_err(|_| "action.busy")?;
     let accounts = state.claude_accounts()?;
@@ -1004,7 +1019,7 @@ pub(crate) async fn rollback_interrupted_switch(state: &AppState, id: String, co
     let history = state.journal.as_ref().map(|journal| journal.switch(Service::Claude, JournalReason::Recovery));
     let result = state.claude_accounts()?.rollback_interrupted(id, history.clone()).await;
     if result.is_err() && let Some(history) = &history {
-        history.unsuccessful(true, result == Err(crate::claude::accounts::AccountError::RecoveryRequired));
+        history.unsuccessful(true, matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired | crate::claude::accounts::AccountError::BackupPending)));
     }
     state.refresh_all();
     result.map_err(|error| error.to_string())
@@ -1017,8 +1032,9 @@ pub async fn rollback_switch(state: State<'_, AppState>, id: String, confirmed: 
 }
 
 #[tauri::command]
-pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>) {
+pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>, backups: Option<bool>) {
     if accounts == Some(true) { let _ = app.emit_to("main", "navigate-accounts", ()); }
+    if backups == Some(true) { let _ = app.emit_to("main", "navigate-backups", ()); }
     crate::tray::show_main(&app);
     if let Some(w) = app.get_webview_window("popup") {
         crate::tray::hide_popup(&w);
@@ -1054,7 +1070,7 @@ pub async fn switch_account(app: AppHandle, state: State<'_, AppState>, service:
                 let _ = app.emit("account-order", order);
             }
             if result != Ok(true) && let Some(history) = &history {
-                history.unsuccessful(result.is_err(), result == Err(crate::claude::accounts::AccountError::RecoveryRequired));
+                history.unsuccessful(result.is_err(), matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired | crate::claude::accounts::AccountError::BackupPending)));
             }
             result.map_err(|e| e.to_string())?
         }

@@ -8,7 +8,7 @@ import { noReady } from "../components/SwitchingStatus";
 import { backAt, dayMonth, hhmm, usageWindowLabel } from "../components/format";
 import { UsageBar, barLevel } from "../components/UsageBar";
 import { severity } from "../components/severity";
-import { errorMessage, t } from "../i18n";
+import { errorMessage, SWITCH_BLOCKED, t } from "../i18n";
 import { call } from "../state/tauri";
 import type { AccountView } from "../state/types";
 import type { Service } from "../state/types";
@@ -106,7 +106,8 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
   const [compact, setCompact] = useState(false);
   const presentedAccounts = effectiveAccounts(snapshot.accounts, current.effective).filter(a => providers.includes(a.service));
   const accounts = initialOrder ? orderAccounts(presentedAccounts, order.view) : presentedAccounts;
-  const fail = (e: unknown) => setError(errorMessage(e instanceof Error ? e.message : String(e)));
+  const [backups, setBackups] = useState(false);
+  const fail = (e: unknown) => { const raw = e instanceof Error ? e.message : String(e); setBackups(raw === SWITCH_BLOCKED); setError(errorMessage(raw)); };
 
   useLayoutEffect(() => {
     const element = list.current;
@@ -230,7 +231,8 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
           </div>
         )}
       </div>
-      {error && <p className="pmsg crit-t" role="alert">{masked ? t("action.unavailable") : error}</p>}
+      {error && <p className="pmsg crit-t" role="alert">{backups && <strong className="pmsg-title">{t("ui.switchBlockedTitle")}</strong>}{masked && !backups ? t("action.unavailable") : error}
+        {backups && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}</p>}
       <CodexRestartNotice />
       <footer className="pft">
         <span className="quiet popup-updated">{snapshot.takenAt > 0 && t("ui.updatedAt", { time: hhmm(snapshot.takenAt) })}</span>

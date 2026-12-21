@@ -160,6 +160,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   const policy = () => mockPolicies.get(service) ?? fixturePolicy;
   const damaged = () => state === "automation-damaged" && !repairedPolicies.has(service);
   if (cmd === "switch_account") {
+    if (state === "switch-blocked" && service === "claude") throw "claude.backupPending";
     const target = snapshot().accounts.find(a => a.service === service && a.key === args?.key);
     await delay(undefined);
     if (target && !target.active && !target.disabled) activate(target);
@@ -213,6 +214,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
     return record;
   }
   if (cmd === "delete_manual_credit") {const id=String(args!.accountId);mockCredits.set(id,(mockCredits.get(id) ?? []).filter(c => c.id !== args!.id)); return;}
+  if (cmd === "claude_switch_blocked") return state === "switch-blocked";
   if (cmd === "list_recovery") {
     if (state === "redesign") return [
       { id: "fixture-refresh", service: "claude", createdAt: snapshot().takenAt, reason: "refresh", readability: "readable", identity: null },
@@ -221,6 +223,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
       { id: "fixture-backup", service: "codex", createdAt: snapshot().takenAt, reason: "backup", readability: "readable", identity: null },
       { id: "fixture-backup-undated", service: "codex", createdAt: null, reason: "backup", readability: "unknown", identity: null },
     ];
+    if (state === "switch-blocked") return [{ id: "fixture-unclaimed", service: "claude", createdAt: snapshot().takenAt - 3 * 86400, reason: "unclaimed", readability: "readable", identity: "claude-main@example.test" }];
     return state === "recovery" || state === "restore" ? [{id:"5a39e650-8686-4e71-9227-a7a67fcf1f9e", service:"claude", createdAt:null, reason:state === "restore" ? "switch" : "refresh", readability:"unknown", identity:null}] : [];
   }
   if (cmd === "start_account_login" && args?.service === "claude") {
