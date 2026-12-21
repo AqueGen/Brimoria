@@ -80,6 +80,7 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
         Some((combined, generation))
     };
     let mut pace = automation::pace::Pace::default();
+    let mut seeded = false;
     loop {
         if state.shut_down.load(Ordering::SeqCst) {
             return;
@@ -106,6 +107,10 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
             Service::Claude => {
                 let Some(worker) = &state.claude_poller else { return };
                 let mut worker = worker.lock().await;
+                if !seeded && let Some(journal) = &state.journal && journal.health() != journal::Health::Starting {
+                    worker.seed_last_known(journal.last_quota(Service::Claude, poller::unix_now() - 8 * 86_400));
+                    seeded = true;
+                }
                 worker.manual |= state.claude_manual.swap(false, Ordering::SeqCst);
                 worker.active_wait = pace.step(claude::poller::ACTIVE_READ_MIN_S as u64).map_or(policy.effective.cadence_seconds, |step| step.min(policy.effective.cadence_seconds)) as i64;
                 let snapshot = if current() { worker.poll_with_policy(now, &policy).await } else { None };

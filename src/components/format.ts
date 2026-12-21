@@ -35,6 +35,15 @@ export function resetTime(at: number, now: number, shortWindow: boolean) {
   return t("ui.resetIn", { duration });
 }
 
+export function ago(at: number, now: number) {
+  const elapsed = Math.max(0, now - at);
+  const relative = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
+  if (elapsed < 60) return relative.format(-elapsed, "second");
+  if (elapsed < 3600) return relative.format(-Math.floor(elapsed / 60), "minute");
+  if (elapsed < 86400) return relative.format(-Math.floor(elapsed / 3600), "hour");
+  return dayMonth(at);
+}
+
 export function span(seconds: number) {
   if (seconds < 60) return t("ui.secondsShort", { n: Math.max(0, Math.round(seconds)) });
   const minutes = Math.round(seconds / 60);

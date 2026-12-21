@@ -5,3 +5,4 @@ body { font: 12px/1.2 "Segoe UI Variable", "Segoe UI", sans-serif; color: var(--
 .taskbar-strip .r { color: var(--sub); }
 .ok-t { color: var(--ok); }
 .idle-t { color: var(--sub); }
+.stale { opacity: 0.7; }

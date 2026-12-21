@@ -38,14 +38,16 @@ function Cells({
   stale,
   takenAt,
   threshold,
+  unopened = false,
 }: {
   column: "session" | "weekly";
   w?: LimitWindow;
   stale: boolean;
   takenAt: number;
   threshold?: number;
+  unopened?: boolean;
 }) {
-  if (!w) return <span className={`ph unread ledger-${column}`}>{t("ui.noData")}</span>;
+  if (!w) return <span className={`ph unread ledger-${column}`}>{t(unopened ? "ui.noOpenWindow" : "ui.noData")}</span>;
   const level = barLevel(w.usedPercent, false);
   const full = w.resetsAt == null ? undefined : resetTime(w.resetsAt, takenAt, w.kind === "5h");
   return (
@@ -89,7 +91,7 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
   const [confirm, setConfirm] = useState(false);
   const [position, setPosition] = useState("");
   const placement = enrollmentPosition(position, order?.view);
-  const { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable } = accountHealth(a, takenAt);
+  const { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable, staleText } = accountHealth(a, takenAt);
   const canSwitch = !unusable && !a.active && !a.disabled && pending === null;
   const back = showUsage && !stale ? backAt(a) : null;
   const detail = message && !needsLogin && !stale && !showUsage ? message : null;
@@ -224,10 +226,12 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
             a.blocked && !stale ? <span className="chip crit-t">{t("row.quotaBlocked")}</span> :
             a.active && a.saved ? <span className="chip act-t"><Icon name="check" />{t("row.active")}</span> :
             a.provider?.alias && <span className="quiet truncate" title={a.email}>{a.email}</span>}
+          {rateLimited && !limitedOnly && <span className="quiet ledger-updated" title={message ?? undefined}>{staleText}</span>}
           </span>
         </span>
         {showUsage && !limitedOnly ? <>
-          <Cells column="session" w={w5} stale={stale} takenAt={takenAt} threshold={thresholds?.[0]} />
+          <Cells column="session" w={w5} stale={stale} takenAt={takenAt} threshold={thresholds?.[0]}
+            unopened={!!a.provider?.usage?.windows.some(w => w.kind === "5h" && w.used_percent == null)} />
           <Cells column="weekly" w={wk} stale={stale} takenAt={takenAt} threshold={thresholds?.[1]} />
         </> : <span className={`ledger-missing ${!limitedOnly && detail ? "crit-t" : "quiet"}`} title={(limitedOnly ? message : detail) ?? undefined}>{limitedOnly ? t("ui.noData") : detail ?? t(needsLogin ? "ui.noUsageSignIn" : "ui.noData")}</span>}
         <div className="ledger-model quiet">

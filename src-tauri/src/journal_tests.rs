@@ -426,7 +426,23 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
         Service::Claude,
         &snapshot(3, now, "actual-owner-two", b, false),
     );
+    let mut limited = snapshot(4, now, "actual-owner-two", b, false);
+    limited.accounts[0].provider.as_mut().unwrap().request = Some(http::RequestMetadata {
+        operation: http::Operation::Usage,
+        source: http::Source::OAuthUsage,
+        timestamp: now,
+        outcome: Some(http::Failure::RateLimited),
+        status: Some(429),
+        last_success: Some(now - 1),
+        retry_at: None,
+    });
+    journal.observe(Service::Claude, &limited);
     journal.close();
+    let last = journal.last_quota(Service::Claude, now - 10);
+    let (at, windows) = &last[&b];
+    assert_eq!(*at, now - 1);
+    assert!(windows.contains(&(Window::from_kind("5h"), Some(25.0), Some(now + 300))));
+    assert!(journal.last_quota(Service::Claude, now).is_empty());
     let page = journal.query(query(now - 10, now)).unwrap();
     assert_eq!(
         page.records
@@ -445,6 +461,13 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
         record.kind,
         Kind::Gap {
             reason: Gap::Skipped,
+            ..
+        }
+    )));
+    assert!(page.records.iter().any(|record| record.account == Some(b) && matches!(
+        record.kind,
+        Kind::Gap {
+            reason: Gap::Limited,
             ..
         }
     )));

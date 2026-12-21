@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -131,6 +131,7 @@ pub(crate) enum CreditSource {
 pub(crate) enum Gap {
     Failed,
     Skipped,
+    Limited,
     Missing,
     Unproven,
     Interrupted,
@@ -340,6 +341,33 @@ impl Journal {
         self.read(|db| read_page(db, &query, unix_now()))
     }
 
+    pub(crate) fn last_quota(&self, service: Service, since: i64) -> HashMap<Uuid, (i64, Vec<(Window, Option<f64>, Option<i64>)>)> {
+        self.read(|db| {
+            let mut latest = db.prepare(
+                "SELECT account, max(at) FROM records WHERE at>=?1 AND provider=?2 AND account IS NOT NULL
+                 AND json_extract(body,'$.kind')='quota' GROUP BY account",
+            )?;
+            let accounts = latest
+                .query_map(params![since, provider(service)], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut bodies = db.prepare("SELECT body FROM records WHERE at=?1 AND provider=?2 AND account=?3")?;
+            let mut last = HashMap::new();
+            for (account, at) in accounts {
+                let Ok(id) = Uuid::parse_str(&account) else { continue };
+                let windows = bodies
+                    .query_map(params![at, provider(service), account], |row| row.get::<_, String>(0))?
+                    .filter_map(|body| match serde_json::from_str::<Kind>(&body.ok()?).ok()? {
+                        Kind::Quota { window, used, reset, .. } => Some((window, used, reset)),
+                        _ => None,
+                    })
+                    .collect();
+                last.insert(id, (at, windows));
+            }
+            Ok(last)
+        })
+        .unwrap_or_default()
+    }
+
     fn read<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, Health> {
         reject_links(&self.path)?;
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -444,6 +472,8 @@ impl Journal {
                         .is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome.is_some_and(|o| o != crate::claude::http::Failure::RateLimited)))
                 {
                     Gap::Failed
+                } else if provider.is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome == Some(crate::claude::http::Failure::RateLimited))) {
+                    Gap::Limited
                 } else {
                     Gap::Skipped
                 };

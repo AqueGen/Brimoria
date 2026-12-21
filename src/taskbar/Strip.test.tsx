@@ -112,3 +112,14 @@ test("rendered is true once, only after a view has been painted", async () => {
   expect(flags.filter(Boolean)).toHaveLength(1);
   expect(flags[flags.length - 1]).toBe(false);
 });
+
+test("last known values are marked and a 5h window without a value reads as not open", async () => {
+  setLang("en");
+  view = { theme: "dark", providers: [{ ...P("Claude", "ok", W(40, "ok", NOW + 3600), W(20, "ok", null)), stale: true }, P("Codex", "ok", { pct: null, severity: "idle", resetsAt: null } as never, W(1, "ok", null))] };
+  await mount();
+  const [claude, codex] = Array.from(document.querySelectorAll(".taskbar-strip .p"));
+  expect(claude.firstElementChild!.textContent).toBe("Claude ~40% · ~20%");
+  expect(screen.getByText("~40%").className).toBe("ok-t stale");
+  expect(codex.firstElementChild!.textContent).toBe("Codex – · 1%");
+  expect(codex.querySelector(".r")!.textContent).toBe("not open · —");
+});

@@ -349,7 +349,7 @@ test("no resets line without credits", () => {
 test("stale data shows a stale chip with the time", () => {
   const updated = NOW - 600;
   renderTable([acct({ updatedAt: updated })]);
-  expect(screen.getByText(`stale - ${hhmm(updated)}`)).toBeTruthy();
+  expect(screen.getByText("updated 10 minutes ago")).toBeTruthy();
   expect(screen.getByTestId("row-k").getAttribute("data-stale")).toBe("true");
 });
 
@@ -490,6 +490,7 @@ test("rate-limited account keeps its last values and its active badge with no ex
   expect(row.textContent).toContain("34%");
   expect(row.textContent).toContain("Active");
   expect(row.querySelector(".stale-chip, .crit-t")).toBeNull();
+  expect(row.querySelector(".ledger-updated")?.textContent).toMatch(/^updated /);
 });
 
 test("row menu is a floating menu: arrows move, Escape closes and returns focus", async () => {
@@ -525,4 +526,24 @@ test("the model column is hidden when no account has model limits", () => {
 test("a measured model row shows the model column even without the active flag", () => {
   renderTable([acct({service:"claude",windows:[],provider:{id:null,alias:null,identity:null,health:"fresh",request:null,refresh:null,usage:{usage_allowed:null,windows:[{kind:"weekly:Fable",used_percent:40,resets_at:NOW+3600,active:null}]}}})]);
   expect(document.querySelector(".table")?.getAttribute("data-models")).toBe("true");
+});
+
+test("a 5h window Anthropic reports without a value reads as not open, not as missing data", () => {
+  renderTable([acct({ service: "claude", windows: [{ kind: "weekly", usedPercent: 1, resetsAt: NOW + 86400 }],
+    provider: { id: "i", alias: null, identity: null, health: "fresh", request: null, refresh: null,
+      usage: { usage_allowed: null, windows: [{ kind: "5h", used_percent: null, resets_at: null, active: null }, { kind: "weekly", used_percent: 1, resets_at: NOW + 86400, active: true }] } } })]);
+  const row = screen.getByTestId("row-k");
+  expect(row.textContent).toContain("No open window");
+  expect(row.textContent).not.toContain("No data yet");
+  expect(row.textContent).toContain("1%");
+});
+
+test("after a restart or a 429 the last journal values show with when they were read", () => {
+  setLang("ru");
+  try {
+    renderTable([limited({ active: true, saved: true, updatedAt: NOW - 1500, windows: [{ kind: "5h", usedPercent: 40, resetsAt: NOW + 3600 }, { kind: "weekly", usedPercent: 20, resetsAt: NOW + 86400 }] })]);
+    const row = screen.getByTestId("row-k");
+    expect(row.textContent).toContain("40%");
+    expect(row.querySelector(".ledger-updated")?.textContent).toBe("обновлено 25 минут назад");
+  } finally { setLang("en"); }
 });

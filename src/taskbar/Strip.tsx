@@ -4,8 +4,8 @@ import { t } from "../i18n";
 import { hhmm } from "../components/format";
 
 type Severity = "ok" | "warn" | "crit" | "idle";
-type Window = { pct: number; severity: Severity; resetsAt: number | null };
-type Provider = { name: string; severity: Severity; windows: Window[] };
+type Window = { pct: number | null; severity: Severity; resetsAt: number | null };
+type Provider = { name: string; severity: Severity; stale?: boolean; windows: Window[] };
 type View = { providers: Provider[]; theme: "light" | "dark" };
 
 function resetText(at: number, now: number) {
@@ -63,7 +63,7 @@ export function Strip() {
 
   const cells = (view?.providers ?? []).map((p) => {
     const resets = p.windows.length
-      ? p.windows.map((w) => (w.resetsAt != null ? resetText(w.resetsAt, now) : "—")).join(" · ")
+      ? p.windows.map((w) => (w.pct == null ? t("taskbar.noWindow") : w.resetsAt != null ? resetText(w.resetsAt, now) : "—")).join(" · ")
       : "\u00a0";
     return (
       <div className="p" key={p.name}>
@@ -73,7 +73,7 @@ export function Strip() {
             {p.windows.map((w, i) => (
               <span key={i}>
                 {i > 0 && " · "}
-                <span className={`${w.severity}-t`}>{`${w.pct}%`}</span>
+                <span className={`${w.severity}-t${p.stale ? " stale" : ""}`}>{w.pct == null ? "–" : `${p.stale ? "~" : ""}${w.pct}%`}</span>
               </span>
             ))}
           </span>

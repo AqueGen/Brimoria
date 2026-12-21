@@ -124,6 +124,9 @@
 .redesign .quota-cell .reset { padding-inline-start: 0; font-size: 13px; white-space: normal; overflow: visible; text-overflow: clip; text-wrap: balance; line-height: 16px; }
 .redesign .ledger-state > .chip, .redesign .ledger-state > .chip > span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .redesign .ledger-state > .chip { border-radius: 10px; line-height: 1.2; padding-block: 2px; }
+.redesign .ledger-state:has(> .ledger-updated) { flex-wrap: wrap; row-gap: 2px; }
+.redesign .ledger-state > .act-t { flex: none; }
+.ledger-updated { min-width: 0; overflow-wrap: anywhere; }
 .ledger-model, .ledger-resets { display: none; }
 .ledger-row.head > span { white-space: nowrap; }
 .ledger-resets .chip {

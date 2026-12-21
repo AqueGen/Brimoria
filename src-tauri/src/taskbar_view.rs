@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager};
 use crate::commands::AppState;
 use crate::domain::{Service, Severity, effective_used, severity};
 use crate::poller::{AccountView, Snapshot};
-use crate::tray::{AccountStatus, account_status};
+use crate::tray::{AccountStatus, account_status, fullest};
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -18,13 +18,14 @@ pub struct TaskbarView {
 pub struct TaskbarProvider {
     pub name: &'static str,
     pub severity: &'static str,
+    pub stale: bool,
     pub windows: Vec<TaskbarWindow>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskbarWindow {
-    pub pct: u8,
+    pub pct: Option<u8>,
     pub severity: &'static str,
     pub resets_at: Option<i64>,
 }
@@ -38,19 +39,36 @@ fn severity_name(pct: f64) -> &'static str {
 }
 
 fn window(account: &AccountView, now: i64, kind: &str) -> Option<TaskbarWindow> {
-    let w = account.windows.iter().find(|w| w.kind == kind)?;
+    let Some(w) = account.windows.iter().find(|w| w.kind == kind) else {
+        let unopened = account.provider.as_ref().and_then(|p| p.usage.as_ref())
+            .is_some_and(|usage| usage.windows.iter().any(|w| w.kind == kind && w.used_percent.is_none()));
+        return unopened.then_some(TaskbarWindow { pct: None, severity: "idle", resets_at: None });
+    };
     let rounded = effective_used(w, now).round().clamp(0.0, 100.0);
-    Some(TaskbarWindow { pct: rounded as u8, severity: severity_name(rounded), resets_at: w.resets_at.filter(|&at| at > now) })
+    Some(TaskbarWindow { pct: Some(rounded as u8), severity: severity_name(rounded), resets_at: w.resets_at.filter(|&at| at > now) })
+}
+
+fn last_known(account: &AccountView) -> bool {
+    !account.blocked
+        && account.provider.as_ref().is_some_and(|p| p.health == crate::claude::http::Health::Stale)
+        && account.error.as_deref().is_none_or(|error| error == "Claude usage unavailable")
 }
 
 fn provider(snap: &Snapshot, now: i64, service: Service, name: &'static str) -> Option<TaskbarProvider> {
     let account = snap.accounts.iter().find(|a| a.active && a.service == service)?;
-    Some(match account_status(account, now) {
-        AccountStatus::Alert => TaskbarProvider { name, severity: "crit", windows: vec![] },
-        AccountStatus::Idle => TaskbarProvider { name, severity: "idle", windows: vec![] },
+    let stale = last_known(account);
+    let status = if stale {
+        fullest(account, now).map_or(AccountStatus::Idle, |(_, pct, resets_at)| AccountStatus::Value { pct, resets_at })
+    } else {
+        account_status(account, now)
+    };
+    Some(match status {
+        AccountStatus::Alert => TaskbarProvider { name, severity: "crit", stale: false, windows: vec![] },
+        AccountStatus::Idle => TaskbarProvider { name, severity: "idle", stale: false, windows: vec![] },
         AccountStatus::Value { pct, .. } => TaskbarProvider {
             name,
             severity: severity_name(pct.round()),
+            stale,
             windows: ["5h", "weekly"].into_iter().filter_map(|kind| window(account, now, kind)).collect(),
         },
     })
@@ -110,11 +128,60 @@ mod tests {
     }
 
     fn p(name: &'static str, severity: &'static str, windows: Vec<TaskbarWindow>) -> TaskbarProvider {
-        TaskbarProvider { name, severity, windows }
+        TaskbarProvider { name, severity, stale: false, windows }
     }
 
     fn w(pct: u8, severity: &'static str, resets_at: Option<i64>) -> TaskbarWindow {
-        TaskbarWindow { pct, severity, resets_at }
+        TaskbarWindow { pct: Some(pct), severity, resets_at }
+    }
+
+    fn claude_metadata(health: crate::claude::http::Health, usage: Option<crate::claude::usage::Usage>) -> crate::poller::ProviderMetadata {
+        crate::poller::ProviderMetadata {
+            identity: None, id: None, alias: None, usage, health, request: None, refresh: None,
+            quota_state: crate::automation::observation::QuotaState::Unknown, verified: true, available_credit_count: None,
+            quota_observed: false, credits_associated: false, fresh_for: 0,
+        }
+    }
+
+    fn unopened_5h() -> crate::claude::usage::Usage {
+        crate::claude::usage::Usage { usage_allowed: None, windows: vec![
+            crate::claude::usage::UsageWindow { kind: "5h".into(), used_percent: None, resets_at: None, active: Some(true) },
+            crate::claude::usage::UsageWindow { kind: "weekly".into(), used_percent: Some(1.0), resets_at: Some(90_000), active: Some(true) },
+        ] }
+    }
+
+    #[test]
+    fn last_known_values_show_as_stale_instead_of_an_alert() {
+        let mut a = account(Service::Claude, true, 40.0, Some(1500));
+        weekly(&mut a, 23.0, Some(90_000));
+        a.error = Some("Claude usage unavailable".into());
+        a.provider = Some(claude_metadata(crate::claude::http::Health::Stale, None));
+        let mut expected = p("Claude", "ok", vec![w(40, "ok", Some(1500)), w(23, "ok", Some(90_000))]);
+        expected.stale = true;
+        assert_eq!(view_of(&snap(vec![a.clone()]), 1000, false).providers, [expected]);
+        a.error = Some("needs login".into());
+        assert_eq!(view_of(&snap(vec![a]), 1000, false).providers, [p("Claude", "crit", vec![])]);
+    }
+
+    #[test]
+    fn last_known_window_past_its_reset_shows_zero() {
+        let mut a = account(Service::Claude, true, 85.0, Some(1500));
+        a.error = Some("Claude usage unavailable".into());
+        a.provider = Some(claude_metadata(crate::claude::http::Health::Stale, None));
+        let mut expected = p("Claude", "ok", vec![w(0, "ok", None)]);
+        expected.stale = true;
+        assert_eq!(view_of(&snap(vec![a]), 2000, false).providers, [expected]);
+    }
+
+    #[test]
+    fn a_5h_window_without_a_value_shows_as_not_open() {
+        let mut a = account(Service::Claude, true, 0.0, None);
+        a.windows = vec![LimitWindow { kind: "weekly".into(), used_percent: 1.0, resets_at: Some(90_000) }];
+        a.provider = Some(claude_metadata(crate::claude::http::Health::Fresh, Some(unopened_5h())));
+        assert_eq!(
+            view_of(&snap(vec![a]), 1000, false).providers,
+            [p("Claude", "ok", vec![TaskbarWindow { pct: None, severity: "idle", resets_at: None }, w(1, "ok", Some(90_000))])]
+        );
     }
 
     fn weekly(a: &mut AccountView, used: f64, resets_at: Option<i64>) {
