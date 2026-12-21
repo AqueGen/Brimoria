@@ -160,7 +160,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   const policy = () => mockPolicies.get(service) ?? fixturePolicy;
   const damaged = () => state === "automation-damaged" && !repairedPolicies.has(service);
   if (cmd === "switch_account") {
-    if (state === "switch-blocked" && service === "claude") throw "Claude recovery is required before retrying";
+    if (state === "switch-blocked" && service === "claude") throw "claude.backupPending";
     const target = snapshot().accounts.find(a => a.service === service && a.key === args?.key);
     await delay(undefined);
     if (target && !target.active && !target.disabled) activate(target);

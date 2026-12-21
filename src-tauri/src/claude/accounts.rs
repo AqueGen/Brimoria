@@ -26,6 +26,7 @@ pub(crate) enum AccountError {
     PreservationFailed,
     VerificationFailed,
     RecoveryRequired,
+    BackupPending,
     Store,
     AlreadySaved,
 }
@@ -43,6 +44,7 @@ impl std::fmt::Display for AccountError {
                 "Claude activation could not be verified; previous login restored"
             }
             Self::RecoveryRequired => "Claude recovery is required before retrying",
+            Self::BackupPending => "claude.backupPending",
             Self::Store => "Claude account store unavailable",
             Self::AlreadySaved => "order.alreadySaved",
         })
@@ -170,7 +172,7 @@ impl ClaudeAccounts {
                         manifest["state"].as_str(),
                         Some("invalid_grant" | "invalid_client")
                     ) {
-                        return Err(AccountError::RecoveryRequired);
+                        return Err(AccountError::BackupPending);
                     }
                 }
             }
@@ -181,7 +183,7 @@ impl ClaudeAccounts {
         match std::fs::read_dir(&unclaimed) {
             Ok(mut entries) => {
                 if entries.next().is_some() {
-                    return Err(AccountError::RecoveryRequired);
+                    return Err(AccountError::BackupPending);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -195,7 +197,7 @@ impl ClaudeAccounts {
                         super::credentials::read_object(&entry.path().join("manifest.json"))
                             .map_err(|_| AccountError::RecoveryRequired)?;
                     if !matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")) {
-                        return Err(AccountError::RecoveryRequired);
+                        return Err(AccountError::BackupPending);
                     }
                 }
             }
@@ -299,7 +301,7 @@ impl ClaudeAccounts {
         if !locks.healthy() {
             return Err(AccountError::PreservationFailed);
         }
-        Err(AccountError::RecoveryRequired)
+        Err(AccountError::BackupPending)
     }
     async fn save_inner(&self, alias: Option<&str>, new_only: bool) -> Result<StoredAccount, AccountError> {
         self.clear(None)?;
@@ -1099,7 +1101,7 @@ pub(crate) mod tests {
         let before = fs::read(&a.live.credentials).unwrap();
         assert_eq!(
             a.switch_to(target.key).await,
-            Err(AccountError::RecoveryRequired)
+            Err(AccountError::BackupPending)
         );
         assert!(fs::read(&a.live.credentials).unwrap() == before);
         assert_eq!(
@@ -1108,6 +1110,7 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+        assert_eq!(a.pending_activation(), Err(AccountError::BackupPending));
     }
     #[tokio::test]
     async fn missing_live_home_can_activate_a_verified_target() {
@@ -1151,7 +1154,7 @@ pub(crate) mod tests {
         write_atomic(&recovery.join("manifest.json"), br#"{"state":"pending"}"#).unwrap();
         assert_eq!(
             a.switch_to(target.key).await,
-            Err(AccountError::RecoveryRequired)
+            Err(AccountError::BackupPending)
         );
         assert!(recovery.join("manifest.json").exists());
         assert!(fs::read(&a.live.credentials).unwrap() == before);

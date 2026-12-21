@@ -165,7 +165,7 @@ test("a Claude switch blocked by a backup says so and opens the backups", async 
   ] };
   call.mockImplementation((cmd: string) => cmd === "get_snapshot" ? Promise.resolve(snap)
     : cmd === "claude_switch_blocked" ? Promise.resolve(true)
-    : cmd === "switch_account" ? Promise.reject("Claude recovery is required before retrying")
+    : cmd === "switch_account" ? Promise.reject("claude.backupPending")
     : Promise.resolve(cmd === "list_recovery" ? [] : undefined));
   render(<App />);
   expect(await screen.findByText(t("ui.switchBlockedTitle"))).toBeTruthy();
@@ -175,6 +175,21 @@ test("a Claude switch blocked by a backup says so and opens the backups", async 
   expect(alert.textContent).not.toContain(t("error.recovery"));
   await userEvent.click(within(alert).getByRole("button", { name: t("ui.openBackups") }));
   expect(await screen.findByRole("region", { name: t("recovery.title") })).toBeTruthy();
+});
+
+test("a Codex recovery error keeps its own message and offers no backups button", async () => {
+  snap = { takenAt: READY, accounts: [
+    { service: "codex", key: "a@x.com", email: "a@x.com", plan: "Plus", active: true, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+    { service: "codex", key: "b@x.com", email: "b@x.com", plan: "Plus", active: false, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+  ] };
+  call.mockImplementation((cmd: string) => cmd === "get_snapshot" ? Promise.resolve(snap)
+    : cmd === "switch_account" ? Promise.reject("action.recoveryRequired") : Promise.resolve(undefined));
+  render(<App />);
+  await userEvent.click(await screen.findByText("b@x.com"));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(t("action.recoveryRequired"));
+  expect(within(alert).queryByRole("button", { name: t("ui.openBackups") })).toBeNull();
+  expect(screen.queryByText(t("ui.switchBlockedTitle"))).toBeNull();
 });
 
 test("command errors show in an inline bar", async () => {

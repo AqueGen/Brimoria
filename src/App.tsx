@@ -63,7 +63,6 @@ interface Notice {
   backups?: boolean;
 }
 
-const blockedByBackup = (e: unknown) => e === SWITCH_BLOCKED || e === "recoveryRequired" || e === "action.recoveryRequired";
 
 export default function App({ initial, initialOrder, resetInitiallyPending = false }: {
   initial?: GeneralView; initialOrder?: OrderView; resetInitiallyPending?: boolean;
@@ -80,6 +79,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   const update = useUpdate();
   const [notice, setNotice] = useState<Notice | null>(null);
   const [claudeBlocked, setClaudeBlocked] = useState(false);
+  const [blockCheck, setBlockCheck] = useState(0);
   useEffect(() => {
     if (notice?.kind !== "ok") return;
     const timer = setTimeout(() => setNotice(current => current === notice ? null : current), 6000);
@@ -131,7 +131,14 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
       setMenu(false);
       setDetails(undefined);
     }).catch(() => undefined);
-    return () => { current = false; void subscription.then(off => off?.()); };
+    const backups = listen("navigate-backups", () => {
+      if (!current) return;
+      setMenu(false);
+      setDetails(undefined);
+      setPage("settings");
+      setSettingsPage("data");
+    }).catch(() => undefined);
+    return () => { current = false; void subscription.then(off => off?.()); void backups.then(off => off?.()); };
   }, []);
 
   useEffect(() => {
@@ -225,13 +232,14 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     return () => { alive = false; off?.(); };
   }, []);
 
-  const fail = useCallback((raw: string) => setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: blockedByBackup(raw) }), []);
+  const fail = useCallback((raw: string) => setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED }), []);
   useEffect(() => {
     if (!hasClaude || !snapshot.takenAt) return;
     let alive = true;
-    call<boolean>("claude_switch_blocked").then(blocked => { if (alive) setClaudeBlocked(!!blocked); }).catch(() => {});
+    call<boolean | null>("claude_switch_blocked").then(blocked => { if (alive && typeof blocked === "boolean") setClaudeBlocked(blocked); }).catch(() => {});
     return () => { alive = false; };
-  }, [hasClaude, snapshot.takenAt]);
+  }, [hasClaude, snapshot.takenAt, page, blockCheck]);
+  useEffect(() => { if (notice?.backups) setClaudeBlocked(true); }, [notice]);
   const openBackups = () => { setNotice(null); showSettings("data"); };
   const closeLogin = useCallback(() => setLogin(null), []);
   const onAdded = useCallback((key: string) => {
@@ -300,11 +308,11 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     void mutation.run(`${account.service}:row:${account.key}`, async () => {
       setNotice(null);
       try { await call("switch_account", { service: account.service, key: account.key }); switched(account); }
-      catch (e) { setNotice({ kind: "err", text: e === SWITCH_BLOCKED ? errorMessage(e) : actionError(e), backups: blockedByBackup(e) }); }
+      catch (e) { setNotice({ kind: "err", text: e === SWITCH_BLOCKED ? errorMessage(e) : actionError(e), backups: e === SWITCH_BLOCKED }); }
     });
   };
-  const switched = (account: AccountView) => setNotice({ kind: "ok", toast: account.service === "claude",
-    text: t("ui.accountSwitched", { provider: serviceName(account.service), account: account.provider?.alias ?? account.email }) });
+  const switched = (account: AccountView) => { setBlockCheck(n => n + 1); setNotice({ kind: "ok", toast: account.service === "claude",
+    text: t("ui.accountSwitched", { provider: serviceName(account.service), account: account.provider?.alias ?? account.email }) }); };
 
   if (resetPending) return <div className="app"><main className="main"><div className="content">
     <div className="brand"><Mark size={22} label="Brimoria" /><span>Brimoria</span></div>
@@ -332,7 +340,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
         <div className="content">
           {notice && (
             <div className={`notice ${notice.kind}${notice.toast ? " action-toast" : ""}`} role={notice.kind === "err" ? "alert" : "status"}>
-              <span>{masked ? t(notice.kind === "ok" ? "details.success" : "action.unavailable") : notice.text}</span>
+              <span>{masked && !notice.backups ? t(notice.kind === "ok" ? "details.success" : "action.unavailable") : notice.text}</span>
               {notice.backups && <button type="button" className="btn small" onClick={openBackups}>{t("ui.openBackups")}</button>}
               <button className="x" aria-label={t("app.dismiss")} onClick={() => setNotice(null)}>
                 <Icon name="close" />

@@ -60,7 +60,7 @@ export function tn(key: Key, count: number, vars?: Vars): string {
 }
 
 const NO_SAVED = "no saved Codex login for ";
-export const SWITCH_BLOCKED = "Claude recovery is required before retrying";
+export const SWITCH_BLOCKED = "claude.backupPending";
 
 export function errorMessage(raw: string): string {
   const action = (["action.busy", "action.superseded", "action.unsafeSession", "action.recoveryRequired", "action.verificationFailed", "action.unavailable"] as const)

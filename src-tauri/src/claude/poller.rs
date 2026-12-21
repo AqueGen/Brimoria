@@ -745,7 +745,7 @@ impl ClaudePoller {
         }).await.map_err(|error| match error {
             AccountError::Busy => ActionError::Busy,
             AccountError::Changed | AccountError::NotFound => ActionError::Superseded,
-            AccountError::RecoveryRequired => ActionError::RecoveryRequired,
+            AccountError::RecoveryRequired | AccountError::BackupPending => ActionError::RecoveryRequired,
             _ => ActionError::VerificationFailed,
         })
     }
