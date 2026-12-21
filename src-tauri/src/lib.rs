@@ -107,8 +107,10 @@ async fn provider_worker(handle: tauri::AppHandle, service: Service, publication
             Service::Claude => {
                 let Some(worker) = &state.claude_poller else { return };
                 let mut worker = worker.lock().await;
-                if !seeded && let Some(journal) = &state.journal && journal.health() != journal::Health::Starting {
-                    worker.seed_last_known(journal.last_quota(Service::Claude, poller::unix_now() - 8 * 86_400));
+                if !seeded && let Some(journal) = &state.journal && journal.health() != journal::Health::Starting
+                    && let Ok(last) = journal.last_quota(Service::Claude, poller::unix_now() - 8 * 86_400)
+                {
+                    worker.seed_last_known(last);
                     seeded = true;
                 }
                 worker.manual |= state.claude_manual.swap(false, Ordering::SeqCst);

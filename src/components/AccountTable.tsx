@@ -102,7 +102,9 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
   const wk = windows.find((w) => w.kind === "weekly");
   const isPending = pending === `${a.service}:row:${a.key}`;
   const service = a.service;
-  const limitedOnly = rateLimited && !w5 && !wk;
+  const unopened = a.service === "claude" && a.provider?.health === "fresh" && !!a.provider.usage
+    && !a.provider.usage.windows.some(w => w.kind === "5h" && w.used_percent != null);
+  const limitedOnly = rateLimited && !w5 && !wk && !unopened;
   const sev = severity(rateLimited ? { ...a, error: null } : a);
   const hasDetails = a.saved || (a.service === "codex" && (a.credits.length > 0 || !!a.provider?.availableCreditCount));
 
@@ -231,7 +233,7 @@ function Row({ a, takenAt, pending, mutation, onSwitch, onSignIn, run, order, re
         </span>
         {showUsage && !limitedOnly ? <>
           <Cells column="session" w={w5} stale={stale} takenAt={takenAt} threshold={thresholds?.[0]}
-            unopened={!!a.provider?.usage?.windows.some(w => w.kind === "5h" && w.used_percent == null)} />
+            unopened={unopened} />
           <Cells column="weekly" w={wk} stale={stale} takenAt={takenAt} threshold={thresholds?.[1]} />
         </> : <span className={`ledger-missing ${!limitedOnly && detail ? "crit-t" : "quiet"}`} title={(limitedOnly ? message : detail) ?? undefined}>{limitedOnly ? t("ui.noData") : detail ?? t(needsLogin ? "ui.noUsageSignIn" : "ui.noData")}</span>}
         <div className="ledger-model quiet">

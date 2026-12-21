@@ -538,6 +538,13 @@ test("a 5h window Anthropic reports without a value reads as not open, not as mi
   expect(row.textContent).toContain("1%");
 });
 
+test("a fresh Claude read with no 5h window at all also reads as not open", () => {
+  renderTable([acct({ service: "claude", windows: [{ kind: "weekly", usedPercent: 3, resetsAt: NOW + 86400 }],
+    provider: { id: "i", alias: null, identity: null, health: "fresh", request: null, refresh: null,
+      usage: { usage_allowed: null, windows: [{ kind: "weekly", used_percent: 3, resets_at: NOW + 86400, active: true }] } } })]);
+  expect(screen.getByTestId("row-k").textContent).toContain("No open window");
+});
+
 test("after a restart or a 429 the last journal values show with when they were read", () => {
   setLang("ru");
   try {

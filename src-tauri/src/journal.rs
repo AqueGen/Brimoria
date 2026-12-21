@@ -131,7 +131,6 @@ pub(crate) enum CreditSource {
 pub(crate) enum Gap {
     Failed,
     Skipped,
-    Limited,
     Missing,
     Unproven,
     Interrupted,
@@ -161,6 +160,8 @@ pub(crate) enum Kind {
     Gap {
         reason: Gap,
         through: Option<i64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rate_limited: bool,
     },
     Switch {
         reason: Reason,
@@ -341,7 +342,7 @@ impl Journal {
         self.read(|db| read_page(db, &query, unix_now()))
     }
 
-    pub(crate) fn last_quota(&self, service: Service, since: i64) -> HashMap<Uuid, (i64, Vec<(Window, Option<f64>, Option<i64>)>)> {
+    pub(crate) fn last_quota(&self, service: Service, since: i64) -> Result<HashMap<Uuid, (i64, Vec<(Window, Option<f64>, Option<i64>)>)>, Health> {
         self.read(|db| {
             let mut latest = db.prepare(
                 "SELECT account, max(at) FROM records WHERE at>=?1 AND provider=?2 AND account IS NOT NULL
@@ -365,7 +366,6 @@ impl Journal {
             }
             Ok(last)
         })
-        .unwrap_or_default()
     }
 
     fn read<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, Health> {
@@ -417,6 +417,7 @@ impl Journal {
                 Kind::Gap {
                     reason: Gap::Missing,
                     through: None,
+                    rate_limited: false,
                 },
             ));
         }
@@ -467,13 +468,14 @@ impl Journal {
                         .map(|usage| (provider.quota_state, usage))
                 });
             let Some((quota, usage)) = usage else {
-                let reason = if observed.attempt == Attempt::Failed
+                let rate_limited = provider.is_some_and(|p| p.request.as_ref().is_some_and(|r| {
+                    r.outcome == Some(crate::claude::http::Failure::RateLimited) && r.timestamp == observed.observed_at
+                }));
+                let reason = if !rate_limited && (observed.attempt == Attempt::Failed
                     || provider
-                        .is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome.is_some_and(|o| o != crate::claude::http::Failure::RateLimited)))
+                        .is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome.is_some_and(|o| o != crate::claude::http::Failure::RateLimited))))
                 {
                     Gap::Failed
-                } else if provider.is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome == Some(crate::claude::http::Failure::RateLimited))) {
-                    Gap::Limited
                 } else {
                     Gap::Skipped
                 };
@@ -484,6 +486,7 @@ impl Journal {
                     Kind::Gap {
                         reason,
                         through: None,
+                        rate_limited,
                     },
                 ));
                 continue;
@@ -611,6 +614,7 @@ impl SwitchHistory {
             Kind::Gap {
                 reason: Gap::Unproven,
                 through: None,
+                rate_limited: false,
             }
         } else {
             Kind::Diagnostic { refused }
@@ -706,6 +710,7 @@ fn open_writer(path: &Path, now: i64) -> Result<Connection, Health> {
         let kind = Kind::Gap {
             reason: Gap::Unproven,
             through: None,
+            rate_limited: false,
         };
         let body = serde_json::to_string(&kind).map_err(|_| Health::Corrupt)?;
         tx.execute("UPDATE records SET state=1,body=?1 WHERE state=0", [body])
@@ -719,6 +724,7 @@ fn open_writer(path: &Path, now: i64) -> Result<Connection, Health> {
                 Kind::Gap {
                     reason: Gap::Interrupted,
                     through: Some(now),
+                    rate_limited: false,
                 },
             ),
         )
@@ -796,6 +802,7 @@ fn run(path: &Path, dispatch: &Dispatch) {
                 Kind::Gap {
                     reason: Gap::BacklogLost,
                     through: Some(to),
+                    rate_limited: false,
                 },
             ));
         }

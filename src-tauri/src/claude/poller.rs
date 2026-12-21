@@ -93,6 +93,10 @@ fn read_interval(active: bool) -> i64 {
 fn pace(candidate: &Candidate) -> String {
     candidate.identity.as_ref().map_or_else(|| candidate.key.clone(), |id| format!("{}/{}", id.account_uuid, id.organization_uuid))
 }
+pub(crate) fn transient(failure: super::http::Failure) -> bool {
+    use super::http::Failure;
+    matches!(failure, Failure::RateLimited | Failure::Server | Failure::Timeout | Failure::Offline | Failure::Network | Failure::Unavailable)
+}
 struct Throttle {
     interval: i64,
     limited_at: i64,
@@ -116,6 +120,7 @@ pub(crate) struct ClaudePoller {
     reads: HashMap<String, i64>,
     samples: HashMap<String, (Usage, i64, bool)>,
     last_known: HashMap<String, (Usage, i64)>,
+    read: std::collections::HashSet<String>,
     generation: u64,
     live_owner: Option<(CredentialDocument, ClaudeIdentity)>,
     profile_retry: Vec<(CredentialDocument, i64)>,
@@ -152,6 +157,7 @@ impl ClaudePoller {
             reads: HashMap::new(),
             samples: HashMap::new(),
             last_known: HashMap::new(),
+            read: Default::default(),
             generation: 0,
             live_owner: None,
             profile_retry: Vec::new(),
@@ -169,9 +175,9 @@ impl ClaudePoller {
                 let windows: Vec<_> = windows
                     .into_iter()
                     .map(|(window, used, reset)| super::usage::UsageWindow { kind: window.to_kind(), used_percent: used, resets_at: reset, active: Some(true) })
-                    .filter(|w| matches!(w.kind.as_str(), "5h" | "weekly"))
+                    .filter(|w| matches!(w.kind.as_str(), "5h" | "weekly") && w.used_percent.is_some())
                     .collect();
-                (!windows.is_empty()).then(|| (id.to_string(), (Usage { windows, usage_allowed: None }, at)))
+                (!windows.is_empty() && !self.read.contains(&id.to_string())).then(|| (id.to_string(), (Usage { windows, usage_allowed: None }, at)))
             })
             .collect();
     }
@@ -497,6 +503,10 @@ impl ClaudePoller {
             }
             if let Some((auth, mut result, proof)) = result {
                 let removed = self.cache.remove(&key);
+                if proof == Proof::Foreign && let Some(id) = &candidate.id {
+                    self.last_known.remove(id);
+                    self.read.insert(id.clone());
+                }
                 let (owner, previous, proven) = match (proof, removed) {
                     (Proof::Foreign, _) | (Proof::Unknown, None) => (None, None, false),
                     (Proof::Verified, removed) => (
@@ -563,8 +573,11 @@ impl ClaudePoller {
             let quota_observed = quota_observed || cached || reused.is_some_and(|(_, _, ok)| *ok);
             if quota_observed && let Some(id) = &candidate.id {
                 self.last_known.remove(id);
+                self.read.insert(id.clone());
             }
-            let last_known = candidate.id.as_ref().and_then(|id| self.last_known.get(id));
+            let last_known = candidate.id.as_ref().and_then(|id| self.last_known.get(id))
+                .filter(|_| cache.is_none_or(|c| matches!(c.health, Health::Fresh | Health::Stale | Health::Unavailable)
+                    && c.request.as_ref().is_none_or(|r| r.outcome.is_none_or(transient))));
             let usage = reused.map(|(u, _, _)| u.clone()).or_else(|| carried.and_then(|c| c.usage.clone()))
                 .or_else(|| last_known.map(|(u, _)| u.clone()));
             let refresh = refresh_states.get(&key).copied();
@@ -1316,6 +1329,24 @@ mod tests {
         read.seed_last_known(journal(50));
         read.poll_once(100).await.unwrap();
         assert!(read.last_known.is_empty(), "a successful read replaces the journal values");
+        read.seed_last_known(journal(50));
+        assert!(read.last_known.is_empty(), "a late seed does not bring back values an account already replaced");
+    }
+    #[tokio::test]
+    async fn a_journal_seed_never_masks_a_slot_now_holding_another_owner() {
+        let t = tempfile::tempdir().unwrap();
+        let (accounts, target) = setup(t.path(), usize::MAX);
+        let id = crate::account_metadata::load(&target.dir).unwrap().id;
+        let slot = target.dir.join(".credentials.json");
+        let mut other = read_object(&slot).unwrap();
+        other["fixtureOrg"] = "org-c".into();
+        other["claudeAiOauth"]["refreshToken"] = "synthetic-grant-org-c".into();
+        crate::store::write_atomic(&slot, &serde_json::to_vec(&other).unwrap()).unwrap();
+        let mut p = ClaudePoller::new(accounts, Arc::new(Failing(AtomicUsize::new(0))), Arc::new(Refresh(AtomicUsize::new(0))));
+        p.seed_last_known(std::collections::HashMap::from([(id, (50, vec![(crate::journal::Window::from_kind("5h"), Some(40.0), Some(10_000))]))]));
+        let (s, _) = p.poll_once(100).await.unwrap();
+        let row = s.accounts.iter().find(|a| a.key == target.key).unwrap();
+        assert!(row.windows.iter().all(|w| w.used_percent != 40.0), "the old owner's limits must not show on another owner's credential");
     }
     #[tokio::test]
     async fn rate_limits_back_off_by_half_again_up_to_half_an_hour_and_are_not_account_failures() {
