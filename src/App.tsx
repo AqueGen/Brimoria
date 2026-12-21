@@ -80,6 +80,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   const [notice, setNotice] = useState<Notice | null>(null);
   const [claudeBlocked, setClaudeBlocked] = useState(false);
   const [blockCheck, setBlockCheck] = useState(0);
+  const [expandBackups, setExpandBackups] = useState(false);
   useEffect(() => {
     if (notice?.kind !== "ok") return;
     const timer = setTimeout(() => setNotice(current => current === notice ? null : current), 6000);
@@ -118,6 +119,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     if (provider) setSettingsService(provider);
   };
   const navigate = (next: Page) => {
+    setExpandBackups(false);
     setPage(next);
     setMenu(false);
     setDetails(undefined);
@@ -135,6 +137,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
       if (!current) return;
       setMenu(false);
       setDetails(undefined);
+      setExpandBackups(true);
       setPage("settings");
       setSettingsPage("data");
     }).catch(() => undefined);
@@ -232,7 +235,10 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     return () => { alive = false; off?.(); };
   }, []);
 
-  const fail = useCallback((raw: string) => setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED }), []);
+  const fail = useCallback((raw: string) => {
+    if (raw === SWITCH_BLOCKED && !details) { setNotice(null); setClaudeBlocked(true); return; }
+    setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED });
+  }, [details]);
   useEffect(() => {
     if (!hasClaude || !snapshot.takenAt) return;
     let alive = true;
@@ -240,7 +246,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     return () => { alive = false; };
   }, [hasClaude, snapshot.takenAt, page, blockCheck]);
   useEffect(() => { if (notice?.backups) setClaudeBlocked(true); }, [notice]);
-  const openBackups = () => { setNotice(null); showSettings("data"); };
+  const openBackups = () => { setNotice(null); setExpandBackups(true); showSettings("data"); };
   const closeLogin = useCallback(() => setLogin(null), []);
   const onAdded = useCallback((key: string) => {
     setLogin(null);
@@ -308,7 +314,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     void mutation.run(`${account.service}:row:${account.key}`, async () => {
       setNotice(null);
       try { await call("switch_account", { service: account.service, key: account.key }); switched(account); }
-      catch (e) { setNotice({ kind: "err", text: e === SWITCH_BLOCKED ? errorMessage(e) : actionError(e), backups: e === SWITCH_BLOCKED }); }
+      catch (e) { if (e === SWITCH_BLOCKED) fail(e); else setNotice({ kind: "err", text: actionError(e) }); }
     });
   };
   const switched = (account: AccountView) => { setBlockCheck(n => n + 1); setNotice({ kind: "ok", toast: account.service === "claude",
@@ -371,7 +377,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
                     <h2>{t("legacy.section")}</h2>
                     <button className="btn small" disabled={!!login || busy} onClick={openLegacy}>{t("legacy.settingsAction")}</button>
                   </div>
-                  </section><RecoveryPanel accounts={presentedAccounts} masked={masked} disabled={!!login || busy} mutation={mutation} />
+                  </section><RecoveryPanel accounts={presentedAccounts} expand={expandBackups} masked={masked} disabled={!!login || busy} mutation={mutation} />
                   <SupportDiagnostics /><ResetLocalData pending={false} onIncomplete={() => setResetPending(true)} disabled={busy} /></>}
               </div>
             </div>

@@ -168,12 +168,12 @@ test("a Claude switch blocked by a backup says so and opens the backups", async 
     : cmd === "switch_account" ? Promise.reject("claude.backupPending")
     : Promise.resolve(cmd === "list_recovery" ? [] : undefined));
   render(<App />);
-  expect(await screen.findByText(t("ui.switchBlockedTitle"))).toBeTruthy();
+  const callout = await screen.findByText(t("ui.switchBlockedTitle"));
   await userEvent.click(await screen.findByText("b@x.com"));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain(t("error.switchBlocked"));
-  expect(alert.textContent).not.toContain(t("error.recovery"));
-  await userEvent.click(within(alert).getByRole("button", { name: t("ui.openBackups") }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith("switch_account", expect.anything()));
+  expect(screen.queryByText(t("error.recovery"))).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await userEvent.click(within(callout.closest(".switch-blocked") as HTMLElement).getByRole("button", { name: t("ui.openBackups") }));
   expect(await screen.findByRole("region", { name: t("recovery.title") })).toBeTruthy();
 });
 

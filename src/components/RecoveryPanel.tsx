@@ -4,7 +4,7 @@ import { call } from "../state/tauri";
 import type { AccountView, RecoveryEntry, Service } from "../state/types";
 import { useMutation, type Mutation } from "../state/useMutation";
 
-export function RecoveryPanel({ accounts, disabled = false, mutation, masked = false, services = ["codex", "claude"] }: { accounts: AccountView[]; disabled?: boolean; mutation?: Mutation; masked?: boolean; services?: readonly Service[] }) {
+export function RecoveryPanel({ accounts, disabled = false, mutation, masked = false, expand = false, services = ["codex", "claude"] }: { accounts: AccountView[]; disabled?: boolean; mutation?: Mutation; masked?: boolean; expand?: boolean; services?: readonly Service[] }) {
   const localMutation = useMutation();
   const operations = mutation ?? localMutation;
   const [entries, setEntries] = useState<RecoveryEntry[]>([]);
@@ -13,7 +13,7 @@ export function RecoveryPanel({ accounts, disabled = false, mutation, masked = f
   const [confirm, setConfirm] = useState<string | null>(null);
   const [restore, setRestore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expand);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [target, setTarget] = useState<Record<string,string>>({});
   const load = () => {setLoading(true);return call<RecoveryEntry[]>("list_recovery").then(e => {setEntries(e ?? []);setError(false);}).finally(() => setLoading(false));};
