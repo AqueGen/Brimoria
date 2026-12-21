@@ -431,7 +431,7 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
         &snapshot(3, now, "actual-owner-two", b, false),
     );
     let mut limited = snapshot(4, now, "actual-owner-two", b, false);
-    let mut backoff = snapshot(5, now, "actual-owner-two", b, false);
+    let mut backoff = snapshot(7, now, "actual-owner-two", b, false);
     limited.accounts[0].provider.as_mut().unwrap().request = Some(http::RequestMetadata {
         operation: http::Operation::Usage,
         source: http::Source::OAuthUsage,
@@ -442,6 +442,9 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
         retry_at: None,
     });
     journal.observe(Service::Claude, &limited);
+    let mut repeated = limited.clone();
+    repeated.observations[0].generation = 6;
+    journal.observe(Service::Claude, &repeated);
     let mut waiting = limited.accounts[0].provider.as_ref().unwrap().request.clone().unwrap();
     waiting.timestamp = now - 1;
     backoff.accounts[0].provider.as_mut().unwrap().request = Some(waiting);

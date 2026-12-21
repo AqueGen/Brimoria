@@ -575,8 +575,9 @@ impl ClaudePoller {
                 self.last_known.remove(id);
                 self.read.insert(id.clone());
             }
+            let owner_known = if candidate.active { identity.is_some() } else { cache.is_some_and(|c| c.proven) };
             let last_known = candidate.id.as_ref().and_then(|id| self.last_known.get(id))
-                .filter(|_| cache.is_none_or(|c| matches!(c.health, Health::Fresh | Health::Stale | Health::Unavailable)
+                .filter(|_| owner_known && cache.is_none_or(|c| matches!(c.health, Health::Fresh | Health::Stale | Health::Unavailable)
                     && c.request.as_ref().is_none_or(|r| r.outcome.is_none_or(transient))));
             let usage = reused.map(|(u, _, _)| u.clone()).or_else(|| carried.and_then(|c| c.usage.clone()))
                 .or_else(|| last_known.map(|(u, _)| u.clone()));
@@ -1331,6 +1332,23 @@ mod tests {
         assert!(read.last_known.is_empty(), "a successful read replaces the journal values");
         read.seed_last_known(journal(50));
         assert!(read.last_known.is_empty(), "a late seed does not bring back values an account already replaced");
+    }
+    #[tokio::test]
+    async fn a_replaced_credential_whose_owner_check_fails_shows_no_journal_values() {
+        let t = tempfile::tempdir().unwrap();
+        let (accounts, target) = setup(t.path(), usize::MAX);
+        let id = crate::account_metadata::load(&target.dir).unwrap().id;
+        let slot = target.dir.join(".credentials.json");
+        let mut replaced = read_object(&slot).unwrap();
+        replaced.as_object_mut().unwrap().remove("fixtureOrg");
+        replaced["claudeAiOauth"]["refreshToken"] = "synthetic-grant-unknown-owner".into();
+        crate::store::write_atomic(&slot, &serde_json::to_vec(&replaced).unwrap()).unwrap();
+        let mut p = ClaudePoller::new(accounts, Throttled::new(&[], 0), Arc::new(Refresh(AtomicUsize::new(0))));
+        p.seed_last_known(std::collections::HashMap::from([(id, (50, vec![(crate::journal::Window::from_kind("5h"), Some(40.0), Some(10_000))]))]));
+        let (s, _) = p.poll_once(100).await.unwrap();
+        let row = s.accounts.iter().find(|a| a.key == target.key).unwrap();
+        assert_eq!(row.provider.as_ref().unwrap().request.as_ref().unwrap().outcome, Some(Failure::Unavailable), "the owner check failed transiently");
+        assert!(row.windows.is_empty(), "no proof of the owner, so no journal values");
     }
     #[tokio::test]
     async fn a_journal_seed_never_masks_a_slot_now_holding_another_owner() {

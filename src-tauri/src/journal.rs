@@ -271,6 +271,7 @@ struct Dispatch {
 struct ObservationState {
     generation: u64,
     active: Option<(Option<Owner>, Option<Uuid>)>,
+    rate_limited: HashMap<String, i64>,
 }
 
 pub(crate) struct Journal {
@@ -468,9 +469,10 @@ impl Journal {
                         .map(|usage| (provider.quota_state, usage))
                 });
             let Some((quota, usage)) = usage else {
-                let rate_limited = provider.is_some_and(|p| p.request.as_ref().is_some_and(|r| {
-                    r.outcome == Some(crate::claude::http::Failure::RateLimited) && r.timestamp == observed.observed_at
-                }));
+                let rate_limited = provider
+                    .and_then(|p| p.request.as_ref())
+                    .filter(|r| r.outcome == Some(crate::claude::http::Failure::RateLimited) && r.timestamp == observed.observed_at)
+                    .is_some_and(|r| state.rate_limited.insert(row.key.clone(), r.timestamp) != Some(r.timestamp));
                 let reason = if !rate_limited && (observed.attempt == Attempt::Failed
                     || provider
                         .is_some_and(|p| p.request.as_ref().is_some_and(|r| r.outcome.is_some_and(|o| o != crate::claude::http::Failure::RateLimited))))
