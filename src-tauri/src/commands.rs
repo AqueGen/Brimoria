@@ -963,6 +963,11 @@ pub(crate) fn get_automation_activity(state: State<'_, AppState>) -> [Automation
 }
 
 #[tauri::command]
+pub async fn claude_switch_blocked(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.claude_accounts().is_ok_and(|accounts| accounts.pending_activation().is_err()))
+}
+
+#[tauri::command]
 pub async fn list_recovery(state: State<'_, AppState>) -> Result<Vec<crate::recovery::RecoveryEntry>, String> {
     let _permit = state.operation().map_err(|_| "action.busy")?;
     let accounts = state.claude_accounts()?;

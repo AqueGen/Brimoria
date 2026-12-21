@@ -158,6 +158,25 @@ test("a switch confirmation hides by itself after a few seconds", async () => {
   } finally { vi.useRealTimers(); }
 });
 
+test("a Claude switch blocked by a backup says so and opens the backups", async () => {
+  snap = { takenAt: READY, accounts: [
+    { service: "claude", key: "a@x.com", email: "a@x.com", plan: "Max", active: true, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+    { service: "claude", key: "b@x.com", email: "b@x.com", plan: "Max", active: false, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+  ] };
+  call.mockImplementation((cmd: string) => cmd === "get_snapshot" ? Promise.resolve(snap)
+    : cmd === "claude_switch_blocked" ? Promise.resolve(true)
+    : cmd === "switch_account" ? Promise.reject("Claude recovery is required before retrying")
+    : Promise.resolve(cmd === "list_recovery" ? [] : undefined));
+  render(<App />);
+  expect(await screen.findByText(t("ui.switchBlockedTitle"))).toBeTruthy();
+  await userEvent.click(await screen.findByText("b@x.com"));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(t("error.switchBlocked"));
+  expect(alert.textContent).not.toContain(t("error.recovery"));
+  await userEvent.click(within(alert).getByRole("button", { name: t("ui.openBackups") }));
+  expect(await screen.findByRole("region", { name: t("recovery.title") })).toBeTruthy();
+});
+
 test("command errors show in an inline bar", async () => {
   call.mockImplementation((cmd: string) =>
     cmd === "get_snapshot" ? Promise.resolve(snap) : Promise.reject("no cxswap folder"),

@@ -63,7 +63,8 @@ export function fixtureSnapshot(name: string): Snapshot {
   };
   switch (name) {
     case "redesign":
-    case "redesign-switch": {
+    case "redesign-switch":
+    case "switch-blocked": {
       const base = fixtureSnapshot("automation");
       const [codex, codexSpare, , claude, claudeExtra] = base.accounts;
       const metadata = { ...claude.provider!, identity: null, request: null, usage: null };

@@ -158,7 +158,7 @@ impl ClaudeAccounts {
             Ok(())
         }).await.map_err(|_| AccountError::RecoveryRequired)?
     }
-    fn pending_activation(&self) -> Result<(), AccountError> {
+    pub(crate) fn pending_activation(&self) -> Result<(), AccountError> {
         match std::fs::read_dir(self.store.root.join("recovery/refresh")) {
             Ok(entries) => {
                 for entry in entries {
