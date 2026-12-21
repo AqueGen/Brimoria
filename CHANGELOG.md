@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2](https://github.com/AqueGen/Brimoria/compare/v0.3.1...v0.3.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **claude:** say when a leftover login backup blocks switching ([#22](https://github.com/AqueGen/Brimoria/issues/22)) ([210f3bf](https://github.com/AqueGen/Brimoria/commit/210f3bf9e3a93c2d1f83298d14400104572f8d63))
+* **claude:** show last known limits and an unopened 5h window instead of no data ([#23](https://github.com/AqueGen/Brimoria/issues/23)) ([a2efc72](https://github.com/AqueGen/Brimoria/commit/a2efc72e5b7d40567b29aeaf7ecd5b3f297497f2))
+
 ## [0.3.1](https://github.com/AqueGen/Brimoria/compare/v0.3.0...v0.3.1) (2026-12-15)
 
 
