@@ -81,6 +81,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   const [claudeBlocked, setClaudeBlocked] = useState(false);
   const [blockCheck, setBlockCheck] = useState(0);
   const [expandBackups, setExpandBackups] = useState(false);
+  const [backupsVisit, setBackupsVisit] = useState(0);
   useEffect(() => {
     if (notice?.kind !== "ok") return;
     const timer = setTimeout(() => setNotice(current => current === notice ? null : current), 6000);
@@ -138,6 +139,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
       setMenu(false);
       setDetails(undefined);
       setExpandBackups(true);
+      setBackupsVisit(n => n + 1);
       setPage("settings");
       setSettingsPage("data");
     }).catch(() => undefined);
@@ -246,7 +248,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     return () => { alive = false; };
   }, [hasClaude, snapshot.takenAt, page, blockCheck]);
   useEffect(() => { if (notice?.backups) setClaudeBlocked(true); }, [notice]);
-  const openBackups = () => { setNotice(null); setExpandBackups(true); showSettings("data"); };
+  const openBackups = () => { setNotice(null); setExpandBackups(true); setBackupsVisit(n => n + 1); showSettings("data"); };
   const closeLogin = useCallback(() => setLogin(null), []);
   const onAdded = useCallback((key: string) => {
     setLogin(null);
@@ -314,7 +316,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     void mutation.run(`${account.service}:row:${account.key}`, async () => {
       setNotice(null);
       try { await call("switch_account", { service: account.service, key: account.key }); switched(account); }
-      catch (e) { if (e === SWITCH_BLOCKED) fail(e); else setNotice({ kind: "err", text: actionError(e) }); }
+      catch (e) { if (e === SWITCH_BLOCKED) fail(e); else setNotice({ kind: "err", text: actionError(typeof e === "string" ? e.replace(/^action\./, "") : e) }); }
     });
   };
   const switched = (account: AccountView) => { setBlockCheck(n => n + 1); setNotice({ kind: "ok", toast: account.service === "claude",
@@ -377,7 +379,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
                     <h2>{t("legacy.section")}</h2>
                     <button className="btn small" disabled={!!login || busy} onClick={openLegacy}>{t("legacy.settingsAction")}</button>
                   </div>
-                  </section><RecoveryPanel accounts={presentedAccounts} expand={expandBackups} masked={masked} disabled={!!login || busy} mutation={mutation} />
+                  </section><RecoveryPanel key={backupsVisit} accounts={presentedAccounts} expand={expandBackups} masked={masked} disabled={!!login || busy} mutation={mutation} />
                   <SupportDiagnostics /><ResetLocalData pending={false} onIncomplete={() => setResetPending(true)} disabled={busy} /></>}
               </div>
             </div>

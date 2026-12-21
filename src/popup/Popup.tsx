@@ -231,7 +231,7 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
           </div>
         )}
       </div>
-      {error && <p className="pmsg crit-t" role="alert">{masked && !backups ? t("action.unavailable") : error}
+      {error && <p className="pmsg crit-t" role="alert">{backups && <strong className="pmsg-title">{t("ui.switchBlockedTitle")}</strong>}{masked && !backups ? t("action.unavailable") : error}
         {backups && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}</p>}
       <CodexRestartNotice />
       <footer className="pft">

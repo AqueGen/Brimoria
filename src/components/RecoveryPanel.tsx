@@ -16,7 +16,7 @@ export function RecoveryPanel({ accounts, disabled = false, mutation, masked = f
   const [open, setOpen] = useState(expand);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [target, setTarget] = useState<Record<string,string>>({});
-  const load = () => {setLoading(true);return call<RecoveryEntry[]>("list_recovery").then(e => {setEntries(e ?? []);setError(false);}).finally(() => setLoading(false));};
+  const load = () => {setLoading(true);return call<RecoveryEntry[]>("list_recovery").then(e => {setEntries(e ?? []);setError(false);if (expand) setExpanded(new Set((e ?? []).filter(x => x.service === "claude" && x.reason !== "switch").map(x => x.id)));}).finally(() => setLoading(false));};
   useEffect(() => {load().catch(() => setError(true));}, []);
   const run = async (cmd: string, args: Record<string, unknown>) => {
     if (disabled) return;

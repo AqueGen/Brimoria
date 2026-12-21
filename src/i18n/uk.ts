@@ -82,7 +82,7 @@ export const uk: Dict = {
   "ui.undo": "Скасувати зміну",
   "ui.gotIt": "Зрозуміло",
   "ui.switchBlockedTitle": "Перемикання Claude заблоковано",
-  "ui.switchBlockedText": "Є незавершена копія входу. Відновіть її в акаунт або видаліть.",
+  "ui.switchBlockedText": "Стара копія входу блокує перемикання. Відновіть її в акаунт або видаліть.",
   "ui.openBackups": "Відкрити копії",
   "error.switchBlocked": "Перемикання заблоковано: є незавершена копія входу.",
   "ui.effect": "Вплив на ліміти",

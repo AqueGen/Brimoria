@@ -80,7 +80,7 @@ export const en = {
   "ui.undo": "Undo",
   "ui.gotIt": "Got it",
   "ui.switchBlockedTitle": "Claude switching is blocked",
-  "ui.switchBlockedText": "An unfinished login backup is waiting. Recover it into an account or delete it.",
+  "ui.switchBlockedText": "An old login backup blocks switching. Recover it into an account or delete it.",
   "ui.openBackups": "Open backups",
   "error.switchBlocked": "Switching is blocked: an unfinished login backup is waiting.",
   "ui.effect": "Effect on your limits",
