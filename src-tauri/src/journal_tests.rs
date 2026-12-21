@@ -22,6 +22,7 @@ fn journal_reopens_and_pages_unique_out_of_order_records() {
         Kind::Gap {
             reason: Gap::Missing,
             through: None,
+            rate_limited: false,
         },
     );
     journal.record(later);
@@ -221,6 +222,7 @@ fn corrupted_full_and_overlapping_storage_returns_typed_results() {
         Kind::Gap {
             reason: Gap::Missing,
             through: None,
+            rate_limited: false,
         },
     );
     let tx = writer.transaction().unwrap();
@@ -280,6 +282,7 @@ fn overlapping_gap_stays_queryable_and_its_cursor_is_based_on_persisted_order() 
         Kind::Gap {
             reason: Gap::BacklogLost,
             through: Some(now - 3),
+            rate_limited: false,
         },
     );
     let sample = Record::new(
@@ -289,6 +292,7 @@ fn overlapping_gap_stays_queryable_and_its_cursor_is_based_on_persisted_order() 
         Kind::Gap {
             reason: Gap::Missing,
             through: None,
+            rate_limited: false,
         },
     );
     apply_batch(&mut db, &[gap.clone(), sample.clone()], now).unwrap();
@@ -426,7 +430,31 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
         Service::Claude,
         &snapshot(3, now, "actual-owner-two", b, false),
     );
+    let mut limited = snapshot(4, now, "actual-owner-two", b, false);
+    let mut backoff = snapshot(7, now, "actual-owner-two", b, false);
+    limited.accounts[0].provider.as_mut().unwrap().request = Some(http::RequestMetadata {
+        operation: http::Operation::Usage,
+        source: http::Source::OAuthUsage,
+        timestamp: now,
+        outcome: Some(http::Failure::RateLimited),
+        status: Some(429),
+        last_success: Some(now - 1),
+        retry_at: None,
+    });
+    journal.observe(Service::Claude, &limited);
+    let mut repeated = limited.clone();
+    repeated.observations[0].generation = 6;
+    journal.observe(Service::Claude, &repeated);
+    let mut waiting = limited.accounts[0].provider.as_ref().unwrap().request.clone().unwrap();
+    waiting.timestamp = now - 1;
+    backoff.accounts[0].provider.as_mut().unwrap().request = Some(waiting);
+    journal.observe(Service::Claude, &backoff);
     journal.close();
+    let last = journal.last_quota(Service::Claude, now - 10).unwrap();
+    let (at, windows) = &last[&b];
+    assert_eq!(*at, now - 1);
+    assert!(windows.contains(&(Window::from_kind("5h"), Some(25.0), Some(now + 300))));
+    assert!(journal.last_quota(Service::Claude, now).unwrap().is_empty());
     let page = journal.query(query(now - 10, now)).unwrap();
     assert_eq!(
         page.records
@@ -448,6 +476,24 @@ fn accepted_measurements_and_external_same_email_changes_keep_verified_uuid_asso
             ..
         }
     )));
+    let limited: Vec<_> = page.records.iter().filter(|record| record.account == Some(b) && matches!(
+        record.kind,
+        Kind::Gap {
+            reason: Gap::Skipped,
+            rate_limited: true,
+            ..
+        }
+    )).collect();
+    assert_eq!(limited.len(), 1, "a 429 counts once, not again on every poll during its backoff");
+    assert_eq!(
+        serde_json::to_string(&limited[0].kind).unwrap(),
+        r#"{"kind":"gap","reason":"skipped","through":null,"rateLimited":true}"#,
+        "older readers see a known reason and ignore the extra field"
+    );
+    assert!(matches!(
+        serde_json::from_str::<Kind>(r#"{"kind":"gap","reason":"skipped","through":null}"#).unwrap(),
+        Kind::Gap { rate_limited: false, .. }
+    ));
     assert!(page.records.iter().any(|record| record.account == Some(a)
         && record.target == Some(b)
         && matches!(

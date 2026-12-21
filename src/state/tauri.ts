@@ -56,7 +56,10 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
     const at = Math.floor(Date.now() / 1000);
     const claude = { name: "Claude", severity: "warn", windows: [{ pct: 72, severity: "warn", resetsAt: at + 5400 }, { pct: 23, severity: "ok", resetsAt: at + 86400 + 3 * 3600 }] };
     const codex = { name: "Codex", severity: "crit", windows: [{ pct: 100, severity: "crit", resetsAt: at + 600 }, { pct: 37, severity: "ok", resetsAt: at + 4 * 86400 + 6 * 3600 }] };
-    const providers = st === "none" ? [] : st === "one" ? [claude] : st === "unknown" ? [{ name: "Claude", severity: "idle", windows: [] }, codex] : [claude, codex];
+    const lastKnown = { ...claude, severity: "warn", stale: true, windows: [{ pct: 64, severity: "warn", resetsAt: at + 5400 }, { pct: 41, severity: "ok", resetsAt: at + 2 * 86400 }] };
+    const noWindow = { name: "Claude", severity: "ok", windows: [{ pct: null, severity: "idle", resetsAt: null }, { pct: 1, severity: "ok", resetsAt: at + 6 * 86400 }] };
+    const providers = st === "none" ? [] : st === "one" ? [claude] : st === "unknown" ? [{ name: "Claude", severity: "idle", windows: [] }, codex]
+      : st === "last-known" ? [lastKnown, codex] : st === "no-window" ? [noWindow, codex] : [claude, codex];
     return { providers, theme: st === "light" ? "light" : "dark" };
   }
   const { fixtureSnapshot, fixturePolicy, fixtureSettings, LOGIN_LINES } = await import("../dev/fixtures");

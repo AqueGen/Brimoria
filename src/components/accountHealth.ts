@@ -1,6 +1,6 @@
 import { errorMessage, lang, t } from "../i18n";
 import type { AccountView } from "../state/types";
-import { hhmm } from "./format";
+import { age, ago, hhmm } from "./format";
 
 export function accountHealth(account: AccountView, takenAt: number) {
   const { provider, error, updatedAt } = account;
@@ -14,7 +14,8 @@ export function accountHealth(account: AccountView, takenAt: number) {
   const retryAt = provider?.request?.retry_at ?? null;
   const specific = error && error !== "needs login";
   const showUsage = stale || rateLimited || (!error && (!health || health === "fresh"));
-  const staleText = lastSuccess == null ? t("details.stale") : t("row.stale", { time: hhmm(lastSuccess) });
+  const staleText = lastSuccess == null ? t("details.stale") : t("row.stale", { time: ago(lastSuccess, takenAt) });
+  const updatedShort = lastSuccess == null ? staleText : age(lastSuccess, takenAt);
   let message: string | null = null;
   if (rateLimited) message = retryAt == null ? t("health.rateLimited", { service }) : t("health.rateLimitedRetry", { service, time: hhmm(retryAt) });
   else if (recovery) message = t("details.recovery_required");
@@ -26,5 +27,5 @@ export function accountHealth(account: AccountView, takenAt: number) {
   if (stale && !rateLimited && message !== staleText) message = `${message} · ${staleText}`;
   const lastSuccessText = lastSuccess == null ? null : new Date(lastSuccess * 1000).toLocaleString(lang);
   const unusable = needsLogin || recovery || health === "unknown_identity";
-  return { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable };
+  return { message, rateLimited, needsLogin, stale, showUsage, lastSuccessText, unusable, staleText, updatedShort };
 }

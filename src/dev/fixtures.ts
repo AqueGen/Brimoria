@@ -162,6 +162,24 @@ export function fixtureSnapshot(name: string): Snapshot {
           }),
         ],
       };
+    case "last-known": {
+      const claude = (key: string, email: string, over: Partial<AccountView>): AccountView => account(now, {
+        service: "claude", key, email, plan: "Max", error: "Claude usage unavailable", ...over,
+        provider: { id: key, alias: null, identity: null, usage: null, health: "stale", refresh: null, request: null, ...over.provider },
+      });
+      const limited = { operation: "usage", source: "oauth_usage", timestamp: now, outcome: "rate_limited", status: 429, last_success: now - 12 * 60, retry_at: now + 15 * 60 } as const;
+      return {
+        takenAt,
+        accounts: [
+          account(now, { key: "codex-live", active: true }),
+          claude("rate-limited@example.test", "rate-limited@example.test", { active: true, windows: windows(now, 64, 41), updatedAt: now - 12 * 60, provider: { request: limited } as never }),
+          claude("after-restart@example.test", "after-restart@example.test", { windows: windows(now, 22, 35), updatedAt: now - 40 * 60 }),
+          claude("reset-passed@example.test", "reset-passed@example.test", { windows: [{ kind: "5h", usedPercent: 0, resetsAt: now - 600 }, { kind: "weekly", usedPercent: 58, resetsAt: now + 2 * 86400 }], updatedAt: now - 3 * 3600 }),
+          claude("no-window@example.test", "no-window@example.test", { error: null, windows: [{ kind: "weekly", usedPercent: 1, resetsAt: now + 6 * 86400 }],
+            provider: { health: "fresh", usage: { usage_allowed: null, windows: [{ kind: "5h", used_percent: null, resets_at: null, active: null }, { kind: "weekly", used_percent: 1, resets_at: now + 6 * 86400, active: true }] } } as never }),
+        ],
+      };
+    }
     case "loading":
       return { accounts: [], takenAt: 0 };
     case "empty":

@@ -267,7 +267,7 @@ test("stale quota retains its last-success context and one specific recovery sta
   ] };
   render(<Popup />);
   const stale = screen.getByTestId("prow-stale");
-  expect(stale.querySelector(".phealth")?.textContent).toMatch(/Backup recovery required · stale/);
+  expect(stale.querySelector(".phealth")?.textContent).toMatch(/Backup recovery required · updated 1 hour ago/);
   expect(stale.querySelector(".phealth")?.getAttribute("title")).toMatch(/Last successful read/);
   expect(stale.textContent).toContain("12%");
   const unknown = screen.getByTestId("prow-unknown");

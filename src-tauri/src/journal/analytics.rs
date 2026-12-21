@@ -521,6 +521,7 @@ pub(crate) fn seed(journal: &Journal, now: i64, service: Service, id: Uuid) {
         Kind::Gap {
             reason: Gap::Missing,
             through: Some(now - 320),
+            rate_limited: false,
         },
     ));
     journal.credit(
