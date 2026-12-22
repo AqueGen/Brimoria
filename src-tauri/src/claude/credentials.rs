@@ -118,6 +118,11 @@ impl CredentialDocument {
         self.value["claudeAiOauth"]["expiresAt"].as_i64().is_none_or(|ms| ms <= now.saturating_add(300).saturating_mul(1000))
     }
 
+    pub(crate) fn outlives(&self, other: &Self) -> bool {
+        let until = |auth: &Self| auth.value["claudeAiOauth"]["expiresAt"].as_i64();
+        until(self).zip(until(other)).is_some_and(|(a, b)| a > b)
+    }
+
     pub(crate) fn expired(&self, now: i64) -> bool {
         self.value["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|ms| ms <= now.saturating_mul(1000))
     }

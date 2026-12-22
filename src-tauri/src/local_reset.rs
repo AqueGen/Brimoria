@@ -281,7 +281,12 @@ pub(crate) fn check_recovery(root: &Path, codex: &Path) -> Result<(), Issue> {
             for entry in fs::read_dir(path).map_err(|_| Issue::Unavailable)? {
                 let entry = entry.map_err(|_| Issue::Unavailable)?;
                 let manifest = crate::claude::credentials::read_object(&entry.path().join("manifest.json")).unwrap_or_default();
-                if !matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")) && manifest["state"] != "invalid_grant" {
+                let finished = manifest["version"] == 1 && match group {
+                    "switch" => matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")),
+                    "refresh" => manifest["state"] == "invalid_grant",
+                    _ => false,
+                };
+                if !finished {
                     return Err(Issue::RecoveryRequired);
                 }
             }

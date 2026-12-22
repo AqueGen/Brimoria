@@ -132,11 +132,12 @@ fn refuses_a_live_home_inside_the_app_root_and_detects_unresolved_backup_custody
             Err(Issue::RecoveryRequired)
         );
         for (manifest, finished) in [
-            (r#"{"phase":"Published"}"#, true),
-            (r#"{"phase":"RolledBack"}"#, true),
-            (r#"{"state":"invalid_grant"}"#, true),
-            (r#"{"phase":"Config"}"#, false),
-            (r#"{"state":"pending"}"#, false),
+            (r#"{"version":1,"phase":"Published"}"#, group == "switch"),
+            (r#"{"version":1,"phase":"RolledBack"}"#, group == "switch"),
+            (r#"{"version":1,"state":"invalid_grant"}"#, group == "refresh"),
+            (r#"{"phase":"Published"}"#, false),
+            (r#"{"version":1,"phase":"Config"}"#, false),
+            (r#"{"version":1,"state":"pending"}"#, false),
             ("damaged", false),
         ] {
             fs::write(dir.join("pending/manifest.json"), manifest).unwrap();

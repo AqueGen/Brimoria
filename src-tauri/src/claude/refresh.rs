@@ -263,7 +263,12 @@ impl RefreshCoordinator {
                 other => other,
             };
             let manifest = match read_object(&dir.join("manifest.json")) {
-                Err(super::credentials::CredentialError::Absent) => continue,
+                Err(super::credentials::CredentialError::Absent) => {
+                    if predecessor.is_ok_and(|unsent| auth.same_lineage(&unsent)) {
+                        let _ = fs::remove_dir_all(&dir);
+                    }
+                    continue;
+                }
                 other => other,
             };
             let Some(intent) = manifest.ok()
@@ -370,8 +375,7 @@ impl RefreshCoordinator {
             account_id: meta.id,
             state: "pending".into(),
         };
-        if persist(&dir.join("predecessor"), &auth).is_err() || write_intent(&dir, &intent).is_err()
-        {
+        if persist(&dir.join("predecessor"), &auth).is_err() {
             return RefreshState::RecoveryRequired;
         }
         if !ownership.permits(&slot.dir, &auth).await
@@ -380,6 +384,9 @@ impl RefreshCoordinator {
         {
             let _ = fs::remove_dir_all(&dir);
             return RefreshState::Changed;
+        }
+        if write_intent(&dir, &intent).is_err() {
+            return RefreshState::RecoveryRequired;
         }
         let reply = tokio::time::timeout(Duration::from_secs(8), transport.post(grant)).await;
         let reply = match reply {
@@ -660,6 +667,30 @@ mod tests {
             }
             assert_eq!(again(success(), 100 + REJECTED_WAIT_S).await, RefreshState::Refreshed);
         }
+    }
+    #[tokio::test]
+    async fn a_refresh_interrupted_before_the_request_is_repeated_after_restart() {
+        struct Stops(Store, AtomicUsize);
+        impl Ownership for Stops {
+            fn permits<'a>(&'a self, _: &'a Path, _: &'a CredentialDocument) -> BoxFuture<'a, bool> {
+                Box::pin(async move {
+                    if self.1.fetch_add(1, Ordering::SeqCst) > 0 { panic!("closed during the second check"); }
+                    true
+                })
+            }
+            fn successor_matches<'a>(&'a self, _: &'a Path, _: &'a CredentialDocument, _: &'a CredentialDocument) -> BoxFuture<'a, bool> {
+                Box::pin(async { true })
+            }
+        }
+        let (_t, st, key, _) = setup();
+        let unused = success();
+        let stops = Arc::new(Stops(Store::new(st.root.clone()), AtomicUsize::new(0)));
+        Arc::new(RefreshCoordinator::default()).refresh(Store::new(st.root.clone()), key.clone(), unused.clone(), stops.clone(), 100, true).await;
+        assert_eq!((stops.1.load(Ordering::SeqCst), unused.calls.load(Ordering::SeqCst)), (2, 0));
+        assert_eq!(fs::read_dir(stops.0.root.join("recovery/refresh")).unwrap().count(), 1);
+        let restarted = Arc::new(RefreshCoordinator::default());
+        assert_eq!(restarted.refresh(Store::new(st.root.clone()), key, success(), Arc::new(Owner(true)), 100, true).await, RefreshState::Refreshed);
+        assert_eq!(fs::read_dir(st.root.join("recovery/refresh")).unwrap().count(), 0);
     }
     #[tokio::test]
     async fn a_new_sign_in_leaves_an_unanswered_request_behind() {

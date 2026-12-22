@@ -151,6 +151,8 @@ pub(crate) fn discard_selected(store: &Store, id: &str, confirmed: bool) -> Resu
     if !confirmed {return Err("Confirm permanent discard of this backup before retrying".into());}
     let (group, path) = resolve(store,id)?;
     if group == "refresh" {
+        use crate::claude::credentials::{CredentialError, read_object};
+        if matches!(read_object(&path.join("manifest.json")), Err(CredentialError::Absent)) {return discard(store,id,true);}
         let predecessor = crate::claude::credentials::CredentialDocument::read(&path.join("predecessor"));
         for slot in store.claude_accounts().map_err(|_|ERROR)? {
             let current = crate::claude::credentials::CredentialDocument::read(&slot.dir.join(".credentials.json"));

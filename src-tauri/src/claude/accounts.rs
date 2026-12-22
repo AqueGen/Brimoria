@@ -264,17 +264,26 @@ impl ClaudeAccounts {
         };
         entries.into_iter().any(|entry| {
             let Ok(dir) = entry.map(|e| e.path()) else { return true };
+            let manifest = super::credentials::read_object(&dir.join("manifest.json"));
             match CredentialDocument::read(&dir.join("predecessor")) {
                 Ok(sent) => sent.same_lineage(auth)
-                    && !super::credentials::read_object(&dir.join("manifest.json")).is_ok_and(|m| m["state"] == "invalid_client"),
+                    && !matches!(&manifest, Err(CredentialError::Absent))
+                    && !manifest.is_ok_and(|m| m["state"] == "invalid_client"),
                 Err(CredentialError::Absent) => false,
-                Err(_) => true,
+                Err(_) => {
+                    let named = manifest.ok().and_then(|m| m["account_id"].as_str()?.parse::<uuid::Uuid>().ok());
+                    named.is_none_or(|id| account_metadata::load(slot).map_or(true, |own| own.id == id))
+                }
             }
         })
     }
+    fn saved_is_newer(&self, slot: &Path, live: &CredentialDocument) -> bool {
+        CredentialDocument::read(&slot.join(".credentials.json"))
+            .is_ok_and(|saved| !saved.same_lineage(live) && saved.outlives(live) && !self.grant_refused(slot, &saved))
+    }
     pub(super) async fn remember_live(&self, auth: &CredentialDocument, owner: &ClaudeIdentity) {
         let Some(slot) = self.owner_slot(owner) else { return };
-        if super::grant_binding::bound(&slot.dir, auth) {
+        if super::grant_binding::bound(&slot.dir, auth) || self.saved_is_newer(&slot.dir, auth) {
             return;
         }
         let _gate = self.coordinator.gate.lock().await;
@@ -285,6 +294,9 @@ impl ClaudeAccounts {
         let _revision = super::refresh::RevisionGuard::new(&self.coordinator);
         let Ok(_store_lease) = self.store.mutation() else { return };
         let Ok(locks) = ClaudeFileLocks::acquire(&self.live, Duration::from_millis(250)) else { return };
+        if self.saved_is_newer(&slot.dir, auth) {
+            return;
+        }
         if self.store.capture_claude_locked(&self.live, None, Some((auth, owner)), &locks).is_ok() {
             let _ = super::grant_binding::record(&slot.dir, auth, None);
         }
@@ -526,7 +538,9 @@ impl ClaudeAccounts {
                     .and_then(|(_, owner)| this.saved_owner_id(owner));
                 if let Some((auth, owner)) = &before {
                     let now = crate::poller::unix_now();
-                    if !owner.same_owner(&expected) {
+                    if !owner.same_owner(&expected) && this.owner_slot(owner).is_some_and(|slot| this.saved_is_newer(&slot.dir, auth)) {
+                        released = None;
+                    } else if !owner.same_owner(&expected) {
                         let slot = this.store.capture_claude_locked(&this.live, None, Some((auth, owner)), &locks)
                             .map_err(|_| AccountError::PreservationFailed)?;
                         released = Some((slot.dir, CredentialDocument { value: auth.value.clone() }));
@@ -1317,6 +1331,49 @@ pub(crate) mod tests {
             Arc::get_mut(&mut a).unwrap().probe = Arc::new(Unproven("revoked"));
             a.renew_live(&active.key).await;
             assert_eq!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(&signed_in), dead || expired, "{dead} {expired}");
+        }
+    }
+    #[tokio::test]
+    async fn an_older_live_login_never_replaces_a_newer_saved_one() {
+        for newer_saved in [true, false] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target) = setup(t.path(), usize::MAX);
+            let active = a.save_live(None).await.unwrap();
+            let saved_path = active.dir.join(".credentials.json");
+            let expiring = |path: &Path, name: &str, at: i64| {
+                let mut value = read_object(path).unwrap();
+                value["claudeAiOauth"]["accessToken"] = format!("synthetic-{name}").into();
+                value["claudeAiOauth"]["refreshToken"] = format!("synthetic-{name}-grant").into();
+                value["claudeAiOauth"]["expiresAt"] = at.into();
+                write_atomic(path, &serde_json::to_vec(&value).unwrap()).unwrap();
+                CredentialDocument { value }
+            };
+            let base = (crate::poller::unix_now() + 3600) * 1000;
+            let saved = expiring(&saved_path, "saved", if newer_saved { base + 1000 } else { base });
+            let live = expiring(&a.live.credentials, "live", if newer_saved { base } else { base + 1000 });
+            let owner = live.identity(&a.live.global_config).unwrap();
+            let expected = if newer_saved { &saved } else { &live };
+            a.remember_live(&live, &owner).await;
+            assert!(CredentialDocument::read(&saved_path).unwrap().same_as(expected), "poll {newer_saved}");
+            a.switch_to(target.key).await.unwrap();
+            assert!(CredentialDocument::read(&saved_path).unwrap().same_as(expected), "switch {newer_saved}");
+            a.switch_to(active.key).await.unwrap();
+            assert!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(expected), "back {newer_saved}");
+        }
+    }
+    #[tokio::test]
+    async fn a_damaged_refresh_backup_of_one_account_keeps_the_proof_of_another() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, target, expired) = expired_target(t.path());
+        super::super::grant_binding::record(&target.dir, &expired, Some(1)).unwrap();
+        let owner = account_metadata::load(&target.dir).unwrap();
+        let identity = owner.claude_identity.unwrap();
+        let dir = a.store.root.join("recovery/refresh").join(uuid::Uuid::new_v4().to_string());
+        super::super::private_fs::private_dir(&dir).unwrap();
+        fs::write(dir.join("predecessor"), b"corrupt").unwrap();
+        for (id, vouched) in [(uuid::Uuid::new_v4(), true), (owner.id, false)] {
+            write_atomic(&dir.join("manifest.json"), serde_json::json!({"version":1,"account_id":id,"state":"pending"}).to_string().as_bytes()).unwrap();
+            assert_eq!(a.vouched(&expired, &identity, 2_000), vouched);
         }
     }
     #[tokio::test]
