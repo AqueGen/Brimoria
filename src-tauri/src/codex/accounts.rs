@@ -225,6 +225,7 @@ pub(crate) async fn switch_recorded(
     };
     drop(lock);
     let landing = probe.identity(live_home).await;
+    let landed = matches!(&landing, Ok(Some(key)) if is_target(key));
     if auth_stamp(live_home) != Some(installed) {
         let renewed = probe_live(probe, live_home).await;
         if !matches!(&renewed, Ok((Some(key), stamp)) if is_target(key) && auth_stamp(live_home) == *stamp) {
@@ -235,7 +236,7 @@ pub(crate) async fn switch_recorded(
         return Ok(true);
     }
     let got = match landing {
-        Ok(Some(k)) if is_target(&k) => {
+        Ok(Some(_)) if landed => {
             let _ = fs::remove_file(&bak);
             if let Some(history) = history { history.committed(); }
             return Ok(true);

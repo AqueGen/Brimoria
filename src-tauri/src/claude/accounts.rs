@@ -265,9 +265,11 @@ impl ClaudeAccounts {
         entries.into_iter().any(|entry| {
             let Ok(dir) = entry.map(|e| e.path()) else { return true };
             let manifest = super::credentials::read_object(&dir.join("manifest.json"));
+            if matches!(&manifest, Err(CredentialError::Absent)) {
+                return false;
+            }
             match CredentialDocument::read(&dir.join("predecessor")) {
                 Ok(sent) => sent.same_lineage(auth)
-                    && !matches!(&manifest, Err(CredentialError::Absent))
                     && !manifest.is_ok_and(|m| m["state"] == "invalid_client"),
                 Err(CredentialError::Absent) => false,
                 Err(_) => {
@@ -1375,6 +1377,8 @@ pub(crate) mod tests {
             write_atomic(&dir.join("manifest.json"), serde_json::json!({"version":1,"account_id":id,"state":"pending"}).to_string().as_bytes()).unwrap();
             assert_eq!(a.vouched(&expired, &identity, 2_000), vouched);
         }
+        fs::remove_file(dir.join("manifest.json")).unwrap();
+        assert!(a.vouched(&expired, &identity, 2_000), "never sent");
     }
     #[tokio::test]
     async fn missing_live_home_can_activate_a_verified_target() {
