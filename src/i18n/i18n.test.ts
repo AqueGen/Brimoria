@@ -87,7 +87,7 @@ describe("errorMessage", () => {
     expect(errorMessage("no saved Codex login for a@x.com")).toBe("No saved Codex login for a@x.com");
     expect(errorMessage("Codex is not signed in")).toBe("Codex is not signed in");
     expect(errorMessage("could not check which Codex account is signed in: closed")).toBe("Could not check which Codex account is signed in");
-    expect(errorMessage("the saved login for a@x.com (pro) belongs to b@x.com (plus); the previous login was restored")).toBe("Could not confirm the saved login, the previous login was restored");
+    expect(errorMessage("the saved login for a@x.com (pro) belongs to b@x.com (plus); the previous login was restored")).toBe("Could not confirm the saved login, so the previous one is back. Try again or sign in to that account.");
     expect(errorMessage("file error: denied")).toBe("File error: denied");
     expect(errorMessage("update_busy")).toBe("Could not stop the accounts in time, try updating again");
     expect(errorMessage("no update is ready")).toBe("No update is ready");
