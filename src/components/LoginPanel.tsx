@@ -62,7 +62,7 @@ export function LoginPanel({
       track(
         listen<Done>("login-done", (d) => {
           if (d.ok) onAdded(d.key ?? "account");
-          else setError(d.error === "login.claudeTimeout" ? t("login.claudeTimeout")
+          else setError(d.error === "login.claudeTimeout" || d.error === "login.expired" ? t(d.error)
             : d.error ? (d.error.startsWith("order.") ? orderError(d.error) : errorMessage(d.error)) : t("login.failed"));
         }),
       ),
@@ -90,8 +90,8 @@ export function LoginPanel({
 
   const openBrowser = async () => {
     setFeedback(undefined);
-    try { await call("open_claude_login_url"); }
-    catch { setFeedback({ text: t("login.claudeOpenFailed"), error: true }); }
+    try { await (service === "claude" ? call("open_claude_login_url") : call("open_codex_login_url", { url: link?.url })); }
+    catch { setFeedback({ text: t("login.openFailed"), error: true }); }
   };
   const copyLink = async () => {
     if (!link) return;
@@ -133,7 +133,7 @@ export function LoginPanel({
         {link && <>
           <code className="claude-login-url mono" title={link.url}>{link.url}</code>
           <div className="panel-actions">
-            {service === "claude" && <button className="btn" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>}
+            <button className="btn" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>
             <button className="btn" onClick={() => void copyLink()}>{t("login.copyLink")}</button>
           </div>
         </>}

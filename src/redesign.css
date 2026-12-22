@@ -277,7 +277,8 @@
 .claude-login-fallback-body { display: grid; gap: 10px; margin-top: 10px; min-width: 0; }
 .claude-login-fallback-body > * { margin: 0; min-width: 0; }
 .claude-login-code label { color: var(--sub); }
-.claude-login-url { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.claude-login-url { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--sub); }
+.surface-dialog .claude-login-fallback[open] ~ .panel-actions { padding-top: 12px; border-top: 1px solid var(--line); }
 .claude-login-code { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
 .claude-login-code label { display: grid; gap: 4px; min-width: 0; flex: 1; }
 .claude-login-code input { width: 100%; min-width: 0; }

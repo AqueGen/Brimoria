@@ -22,7 +22,7 @@ test("Claude fixture exposes browser and paste-code controls without displaying 
     emit("claude-login-prompt", { kind: "browser", url });
     emit("claude-login-prompt", { kind: "code" });
   });
-  expect(screen.getByRole("status").textContent).toContain("no code needed");
+  expect(screen.getByRole("status").textContent).toContain("Finish it there");
   const summary = screen.getByText("No sign-in tab opened, or it asks for a code?");
   const fallback = summary.closest("details")!;
   expect(fallback.open).toBe(false);
@@ -54,7 +54,7 @@ test("Claude code prompt without a link stays browser-first and keeps the field 
   render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
   const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
   act(() => emit("claude-login-prompt", { kind: "code" }));
-  expect(screen.getByRole("status").textContent).toContain("no code needed");
+  expect(screen.getByRole("status").textContent).toContain("Finish it there");
   await user.click(screen.getByText("No sign-in tab opened, or it asks for a code?"));
   expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
   const field = screen.getByLabelText("Paste the code from Claude if the browser shows one");

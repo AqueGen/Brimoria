@@ -252,7 +252,7 @@ test("sign-in starts only after both listeners are registered", async () => {
 test("while the panel is open there is no second entry point", async () => {
   render(<App />);
   await userEvent.click(await signInBtn());
-  await screen.findByText("Sign in another Codex account");
+  await screen.findByText("Sign in to another Codex account");
   expect(screen.queryByRole("button", { name: /^Save the login/ })).toBeNull();
   expect((screen.getByRole("button", { name: "Add account" }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -262,10 +262,12 @@ test("Codex sign-in finishes in the browser and shows no code", async () => {
   await userEvent.click(await signInBtn());
   await waitFor(() => expect(call).toHaveBeenCalledWith("start_codex_login", { enrollmentOnly: true }));
   act(() => handlers["login-output"]({ line: "https://auth.openai.com/oauth/authorize?response_type=code" }));
-  expect(screen.getByText(/no code needed/)).toBeTruthy();
+  expect(screen.getByText(/Finish it there/)).toBeTruthy();
   await userEvent.click(screen.getByText("No sign-in tab opened?"));
   expect(screen.getByText("https://auth.openai.com/oauth/authorize?response_type=code")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+  expect(call).toHaveBeenLastCalledWith("open_codex_login_url", { url: "https://auth.openai.com/oauth/authorize?response_type=code" });
   expect(document.querySelector(".login-panel input")).toBeNull();
   act(() => handlers["login-done"]({ ok: true, key: "new@x.com" }));
   expect(await screen.findByText("Added new@x.com")).toBeTruthy();
@@ -278,7 +280,7 @@ test("a failed start closes the panel and shows the error", async () => {
   render(<App />);
   await userEvent.click(await signInBtn());
   expect(await screen.findByText("Codex not found - install the Codex CLI")).toBeTruthy();
-  expect(screen.queryByText("Sign in another Codex account")).toBeNull();
+  expect(screen.queryByText("Sign in to another Codex account")).toBeNull();
 });
 
 test("the header shows the Brimoria mark and name", async () => {
