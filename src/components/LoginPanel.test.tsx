@@ -23,7 +23,7 @@ test("Claude fixture exposes browser and paste-code controls without displaying 
     emit("claude-login-prompt", { kind: "code" });
   });
   expect(screen.getByRole("status").textContent).toContain("Finish it there");
-  const summary = screen.getByText("No sign-in tab opened, or it asks for a code?");
+  const summary = screen.getByText("No sign-in tab opened, or it shows a code?");
   const fallback = summary.closest("details")!;
   expect(fallback.open).toBe(false);
   await user.click(summary);
@@ -55,7 +55,7 @@ test("Claude code prompt without a link stays browser-first and keeps the field 
   const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
   act(() => emit("claude-login-prompt", { kind: "code" }));
   expect(screen.getByRole("status").textContent).toContain("Finish it there");
-  await user.click(screen.getByText("No sign-in tab opened, or it asks for a code?"));
+  await user.click(screen.getByText("No sign-in tab opened, or it shows a code?"));
   expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
   const field = screen.getByLabelText("Paste the code from Claude if the browser shows one");
   await user.type(field, "bad-code");
@@ -82,7 +82,7 @@ test("a rejection that arrives before the code write resolves keeps the retry al
   render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
   const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
   act(() => emit("claude-login-prompt", { kind: "code" }));
-  await user.click(screen.getByText("No sign-in tab opened, or it asks for a code?"));
+  await user.click(screen.getByText("No sign-in tab opened, or it shows a code?"));
   await user.type(screen.getByLabelText("Paste the code from Claude if the browser shows one"), "bad-code");
   await user.click(screen.getByRole("button", { name: "Submit code" }));
   expect(call).toHaveBeenLastCalledWith("submit_claude_login_code", { code: "bad-code" });
@@ -102,7 +102,7 @@ test("Claude fallback opens only on request and stays as the user left it when t
   render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
   const emit = (name: string, value: unknown) => handlers.get(name)?.(value as never);
   act(() => emit("claude-login-prompt", { kind: "code" }));
-  const summary = screen.getByText("No sign-in tab opened, or it asks for a code?");
+  const summary = screen.getByText("No sign-in tab opened, or it shows a code?");
   const fallback = summary.closest("details")!;
   expect(fallback.open).toBe(false);
   await user.click(summary);

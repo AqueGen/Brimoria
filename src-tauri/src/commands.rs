@@ -604,6 +604,11 @@ async fn kill(child: &mut Child) {
     if let Some(pid) = child.id() {
         let _ = tokio::task::spawn_blocking(move || crate::codex::rpc::kill_tree(pid)).await;
     }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await;
+    }
     let _ = child.kill().await;
 }
 
@@ -630,6 +635,8 @@ async fn begin_login_for(st: &AppState, dir: PathBuf, cmd: &mut Command, emit: &
         use std::process::Stdio;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.kill_on_drop(true).spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -1874,7 +1881,7 @@ mod tests {
             let dir = e.t.path().join("login").join(format!("{service:?}"));
             let mut long = shell(&["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]);
             let job = begin_login_for(&e.st, dir.clone(), &mut long, &emit, service).await.unwrap();
-            if let Some(claude) = &job.claude { claude.observe("Paste code here if prompted > "); }
+            if let Some(claude) = &job.claude { claude.observe("https://claude.ai/oauth/authorize?code=true&client_id=11111111-2222-3333-4444-555555555555"); }
             let started = std::time::Instant::now();
             let finish = async {
                 if service == Service::Codex {
@@ -1895,6 +1902,20 @@ mod tests {
             assert_eq!(done_events(&events).last(), Some(&failed(SIGN_IN_EXPIRED.into())));
         }
         assert_eq!(e.st.store.list(Service::Codex).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_a_sign_in_also_stops_what_its_launcher_started() {
+        let e = env();
+        let (emit, _) = recorder();
+        let dir = e.t.path().join("login").join("group");
+        let mut job = begin_login(&e.st, dir, shell(&["sleep 30 & echo; wait"]), &emit).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        kill(&mut job.child).await;
+        for reader in job.readers.drain(..) {
+            tokio::time::timeout(Duration::from_secs(5), reader).await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]
