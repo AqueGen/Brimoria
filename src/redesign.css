@@ -125,7 +125,7 @@
 .redesign .ledger-state > .chip, .redesign .ledger-state > .chip > span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .redesign .ledger-state > .chip { border-radius: 10px; line-height: 1.2; padding-block: 2px; }
 .redesign .ledger-state > .act-t { flex: none; }
-.ledger-updated { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; margin-left: 4px; }
+.ledger-updated { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; font-size: 12px; margin-left: 4px; }
 .ledger-updated > .ui-icon { flex: none; width: 13px; height: 13px; }
 .ledger-ago { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ledger-model, .ledger-resets { display: none; }
@@ -353,7 +353,10 @@
   .shell-nav:has(.shell-update > *) .shell-tab:not([aria-current]) .ui-icon { display: block; }
   .shell-nav:has(.shell-update > *) .shell-tab:not([aria-current]) > span:not(.chip) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
-@media (max-width: 740px), (900px <= width < 1070px) {
+@media (width < 1070px) {
+  .service-active { display: none; }
+}
+@media (max-width: 740px), (900px <= width < 960px) {
   .service-count { visibility: hidden; flex: 1 1 0; }
 }
 .switching-panel { display: grid; gap: 8px; padding: 10px 12px; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
@@ -475,7 +478,7 @@
 @media (width < 1070px) {
   .redesign .ledger-row {
     gap: 2px 8px;
-    grid-template-columns: [handle] 16px [identity] minmax(0, 1fr) [session] minmax(72px, 26%) [weekly] minmax(112px, 26%) [weekly-end menu] 34px;
+    grid-template-columns: [handle] 16px [identity] minmax(0, 1fr) [session] 150px [weekly] 112px [weekly-end menu] 34px;
   }
   .redesign .ledger-row > .drag-handle { width: 16px; }
   .redesign .ledger-row > .who { display: contents; }
@@ -483,9 +486,10 @@
   .ledger-row:has(> .ledger-action:empty) > .who > .ledger-name { grid-column: identity / weekly-end; }
   .ledger-row > .who > .ledger-state { grid-row: 2; grid-column: identity; align-self: start; }
   .ledger-row > .who > .ledger-state > .quiet { margin: 0; }
-  .ledger-updated { flex: none; }
   .redesign .ledger-row > .ledger-action { grid-column: weekly; justify-self: end; width: 112px; }
-  .redesign .ledger-row:not(.head) > :is(.quota-cell, .unread, .ledger-missing) { grid-row: 2; margin-block-start: 0; }
+  .redesign .ledger-row:not(.head) > :is(.quota-cell, .unread, .ledger-missing) { grid-row: 2; margin-block-start: 0; padding-inline-end: 0; }
+  .ledger-weekly { grid-column: weekly / -1; }
+  .ledger-row > .ledger-missing { grid-column: session / -1; }
   .redesign .ledger-row:not(.head) > .ledger-model:has(.model-value[data-measured=true]) { grid-row: 3; margin-block: 0 2px; }
   .redesign .ledger-row:has(> .ledger-model .model-value[data-measured=true]) > .drag-handle { grid-row: 1; }
 }
