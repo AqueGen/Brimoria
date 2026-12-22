@@ -73,6 +73,9 @@ pub(crate) fn text(v: &Value) -> Option<String> {
 impl CredentialDocument {
     pub(crate) fn read(path: &Path) -> Result<Self, CredentialError> {
         let value = read_object(path)?;
+        if value["claudeAiOauth"].is_null() {
+            return Err(CredentialError::Absent);
+        }
         if !value["claudeAiOauth"]["accessToken"]
             .as_str()
             .is_some_and(|s| !s.is_empty() && s.len() <= 65_536 && !s.chars().any(char::is_control))

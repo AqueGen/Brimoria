@@ -390,7 +390,6 @@ pub fn run() {
             commands::preview_automation,
             commands::switch_strategy,
             commands::list_recovery,
-            commands::claude_switch_blocked,
             commands::recover_backup,
             commands::discard_backup,
             commands::rollback_switch,

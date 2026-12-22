@@ -27,7 +27,7 @@ import { CodexRestartNotice, markRestartNoticeSeen, onRestartNoticeSeen, restart
 import { actionError, serviceName } from "./components/automationText";
 import type { AutomationActivity, Preview, SettingsView } from "./state/automation";
 import type { AccountView, Service } from "./state/types";
-import { CLAUDE_NEEDS_LOGIN, errorMessage, SWITCH_BLOCKED, t } from "./i18n";
+import { CLAUDE_NEEDS_LOGIN, CLAUDE_RECOVERY, errorMessage, t } from "./i18n";
 import { call, devState, listen } from "./state/tauri";
 import { useSnapshot } from "./state/useSnapshot";
 import { useMutation } from "./state/useMutation";
@@ -74,13 +74,10 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   const masked = preferences.maskIdentities;
   const order = useAccountOrder(initialOrder);
   const providers = activeProviders(preferences.providerView, order.view.providers);
-  const hasClaude = providers.includes("claude");
   const presentedAccounts = effectiveAccounts(snapshot.accounts, preferences);
   const visibleAccounts = initialOrder ? orderAccounts(presentedAccounts, order.view) : presentedAccounts;
   const update = useUpdate();
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [claudeBlocked, setClaudeBlocked] = useState(false);
-  const [blockCheck, setBlockCheck] = useState(0);
   const [expandBackups, setExpandBackups] = useState(false);
   const [backupsVisit, setBackupsVisit] = useState(0);
   useEffect(() => {
@@ -239,16 +236,8 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   }, []);
 
   const fail = useCallback((raw: string) => {
-    if (raw === SWITCH_BLOCKED && !details) { setNotice(null); setClaudeBlocked(true); return; }
-    setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED, signIn: raw === CLAUDE_NEEDS_LOGIN });
-  }, [details]);
-  useEffect(() => {
-    if (!hasClaude || !snapshot.takenAt) return;
-    let alive = true;
-    call<boolean | null>("claude_switch_blocked").then(blocked => { if (alive && typeof blocked === "boolean") setClaudeBlocked(blocked); }).catch(() => {});
-    return () => { alive = false; };
-  }, [hasClaude, snapshot.takenAt, page, blockCheck]);
-  useEffect(() => { if (notice?.backups) setClaudeBlocked(true); }, [notice]);
+    setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === CLAUDE_RECOVERY, signIn: raw === CLAUDE_NEEDS_LOGIN });
+  }, []);
   const openBackups = () => { setNotice(null); setExpandBackups(true); setBackupsVisit(n => n + 1); showSettings("data"); };
   const closeLogin = useCallback(() => setLogin(null), []);
   const onAdded = useCallback((key: string) => {
@@ -325,7 +314,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
       catch (e) { if (typeof e === "string" && e.startsWith("claude.")) fail(e); else setNotice({ kind: "err", text: actionError(typeof e === "string" ? e.replace(/^action\./, "") : e) }); }
     });
   };
-  const switched = (account: AccountView) => { setBlockCheck(n => n + 1); setNotice({ kind: "ok", toast: account.service === "claude",
+  const switched = (account: AccountView) => { setNotice({ kind: "ok", toast: account.service === "claude",
     text: t("ui.accountSwitched", { provider: serviceName(account.service), account: account.provider?.alias ?? account.email }) }); };
 
   if (resetPending) return <div className="app"><main className="main"><div className="content">
@@ -447,10 +436,6 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
                 locked={!!login || busy} mutation={mutation} onView={view => setPolicies(previous => mergePolicy(previous, provider, view))} orderRevision={order.view.revision}
                 onClose={() => setPanel(null)} onOpenSettings={() => { setPanel(null); showSettings("switching", provider); }}
                 footer={initialOrder && accounts.some(a => a.saved) && <AccountOrderReset order={order} service={provider} />} />}
-              {provider === "claude" && claudeBlocked && <div className="notice restart-notice switch-blocked" role="status">
-                <div className="restart-copy"><Icon name="alert" /><div><strong>{t("ui.switchBlockedTitle")}</strong><span>{t("ui.switchBlockedText")}</span></div></div>
-                <button type="button" className="btn small" onClick={openBackups}>{t("ui.openBackups")}</button>
-              </div>}
               {restarting && <CodexRestartNotice visible dismiss={() => { markRestartNoticeSeen(); setRestart(false); }} />}
               {accounts.length ? <AccountTable accounts={accounts} order={initialOrder && order} reorderable={!restarting} takenAt={snapshot.takenAt} onError={fail} onSignIn={() => startLogin(provider)} locked={!!login} mutation={mutation}
                 onDetails={account => setDetails(accountRef(account))}

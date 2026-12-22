@@ -46,4 +46,3 @@ body:has(.popup) { background: var(--footer); }
 .pempty-providers { display: flex; justify-content: center; gap: 6px; }
 .ptitle { color: var(--fg); font-weight: 600; font-size: 15px; }
 .pmsg .pmsg-action { display: block; margin-top: 6px; }
-.pmsg .pmsg-title { display: block; }

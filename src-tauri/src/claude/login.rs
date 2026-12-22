@@ -294,6 +294,7 @@ pub(crate) async fn enroll(
         .enroll_claude(paths, alias, Some((&auth, &local)), new_only)
         .map(|a| {
             let _ = super::grant_binding::record(&a.dir, &auth, Some(super::grant_binding::now_ms()));
+            let _ = std::fs::remove_file(a.dir.join(super::refresh::REFUSED_MARKER));
             a.key
         })
         .map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists { AccountError::AlreadySaved } else { AccountError::Store })

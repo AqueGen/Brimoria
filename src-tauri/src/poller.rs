@@ -934,7 +934,7 @@ mod tests {
         use crate::automation::{decision::Mode, settings::{Change, Settings}};
         use crate::commands::{AppState, run_strategy};
 
-        for race in ["clear", "external", "removed", "disabled", "policy", "recovery", "shutdown", "manual"] {
+        for race in ["clear", "external", "removed", "disabled", "policy", "shutdown", "manual"] {
             let mut env = env(&[A, B], Some(A));
             std::fs::create_dir(&env.live).unwrap();
             for (key, home) in [(A, env.live.clone()), (A, env.dir(A)), (B, env.dir(B))] {
@@ -964,7 +964,6 @@ mod tests {
                 "removed" => state.store.remove(Service::Codex, B).unwrap(),
                 "disabled" => state.store.set_disabled(Service::Codex, B, true).unwrap(),
                 "policy" => settings.update(Service::Codex, 0, Change::Set { key: "autoSwitch".into(), value: false.into() }, &state.store).unwrap(),
-                "recovery" => std::fs::write(env.live.join("auth.json.brimoria-bak"), "fixture recovery").unwrap(),
                 "shutdown" => state.closing.store(true, std::sync::atomic::Ordering::SeqCst),
                 "manual" => crate::commands::switch_codex(&state, &FileProbe, &env.live, Service::Codex, B).await.unwrap(),
                 _ => (),

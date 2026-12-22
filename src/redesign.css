@@ -141,8 +141,6 @@
 .ledger-footer { text-align: center; }
 .redesign .restart-notice { margin: 0 0 12px; border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; }
 .redesign .service > .restart-notice { margin: 10px 14px 0; }
-.redesign .service > .switch-blocked { margin-bottom: 10px; font-size: 13px; border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: color-mix(in srgb, var(--warn) 7%, var(--card)); }
-.switch-blocked .restart-copy strong { margin-bottom: 2px; }
 .restart-copy { display: flex; align-items: start; gap: 8px; }
 .restart-copy .ui-icon { color: var(--warn); }
 .restart-copy strong, .restart-copy [role=status] { display: block; }

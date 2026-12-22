@@ -99,13 +99,18 @@ pub(crate) fn auth_missing(home: &Path) -> bool {
 }
 
 async fn probe_live(probe: &impl IdentityProbe, home: &Path) -> Result<Option<(String, FileGeneration)>, SwitchError> {
-    let stamp = auth_stamp(home);
-    let missing = stamp.is_none() && auth_missing(home);
-    let key = probe.identity(home).await.map_err(|e| SwitchError::Probe(e.to_string()))?;
-    match (key, stamp) {
-        (Some(key), Some(stamp)) if auth_stamp(home) == Some(stamp) => Ok(Some((key, stamp))),
-        (None, None) if missing && auth_missing(home) => Ok(None),
-        _ => Err(SwitchError::Preflight(ActionError::VerificationFailed)),
+    let mut renewed_by: Option<String> = None;
+    loop {
+        let stamp = auth_stamp(home);
+        let missing = stamp.is_none() && auth_missing(home);
+        let key = probe.identity(home).await.map_err(|e| SwitchError::Probe(e.to_string()))?;
+        let after = auth_stamp(home);
+        match (key, stamp) {
+            (Some(key), Some(stamp)) if after == Some(stamp) && renewed_by.as_ref().is_none_or(|owner| *owner == key) => return Ok(Some((key, stamp))),
+            (None, None) if missing && auth_missing(home) => return Ok(None),
+            (Some(key), Some(stamp)) if after.is_some_and(|now| now != stamp) && renewed_by.is_none() => renewed_by = Some(key),
+            _ => return Err(SwitchError::Preflight(ActionError::VerificationFailed)),
+        }
     }
 }
 
@@ -121,6 +126,18 @@ pub(crate) async fn switch_checked(
     check: impl Fn(&crate::store::StoredAccount, Option<&str>) -> Result<(), crate::automation::lifecycle::ActionError> + Send,
 ) -> Result<bool, SwitchError> {
     switch_recorded(store, probe, live_home, target_key, None, check).await
+}
+
+fn keep_leftover(store: &Store, bak: &Path) -> io::Result<()> {
+    crate::claude::paths::reject_links(bak)?;
+    let left = fs::read(bak)?;
+    if !store.list(Service::Codex).iter().any(|slot| fs::read(slot.dir.join("auth.json")).is_ok_and(|saved| saved == left)) {
+        let dir = store.root.join("recovery/codex").join(uuid::Uuid::new_v4().to_string());
+        crate::claude::private_fs::private_dir(&dir)?;
+        crate::store::copy_atomic(bak, &dir.join("auth.json"))?;
+        crate::store::write_atomic(&dir.join("manifest.json"), br#"{"version":1,"service":"codex"}"#)?;
+    }
+    fs::remove_file(bak)
 }
 
 pub(crate) async fn switch_recorded(
@@ -146,7 +163,7 @@ pub(crate) async fn switch_recorded(
     let live = live_home.join("auth.json");
     let bak = live_home.join("auth.json.brimoria-bak");
     match fs::symlink_metadata(&bak) {
-        Ok(_) => return Err(defer(ActionError::RecoveryRequired)),
+        Ok(_) => keep_leftover(store, &bak).map_err(io_err)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(io_err(e)),
     }
@@ -203,6 +220,13 @@ pub(crate) async fn switch_recorded(
     };
     drop(lock);
     let landing = probe.identity(live_home).await;
+    if let Ok(Some(key)) = &landing
+        && login_id(live_home, key).is_some_and(|live| Some(live) == target_id)
+    {
+        let _ = fs::remove_file(&bak);
+        if let Some(history) = history { history.committed(); }
+        return Ok(true);
+    }
     if auth_stamp(live_home) != Some(installed) {
         return Err(defer(ActionError::RecoveryRequired));
     }
@@ -483,6 +507,59 @@ mod tests {
         assert!(e.slot_bytes(A) == b"original");
         assert!(e.slot_bytes(B) == b"target");
         assert!(!e.home.join("auth.json.brimoria-bak").exists());
+    }
+
+    #[tokio::test]
+    async fn a_live_file_renewed_by_the_check_itself_does_not_stop_a_switch_or_a_save() {
+        let e = env();
+        e.slot(A, "a-old");
+        e.slot(B, "b");
+        e.live("a-old");
+        let mut probe = FakeProbe::new(&[("a-old", A), ("a-renewed", A), ("b", B)]);
+        probe.refresh.insert(b"a-old".to_vec(), b"a-renewed".to_vec());
+        assert_eq!(save_live_in(&e.store, &probe, &e.home).await.unwrap(), A);
+        assert_eq!(e.slot_bytes(A), b"a-renewed");
+        e.live("a-old");
+        switch_to_in(&e.store, &probe, &e.home, B).await.unwrap();
+        assert_eq!(e.live_bytes(), b"b");
+        assert_eq!(e.slot_bytes(A), b"a-renewed");
+    }
+
+    #[tokio::test]
+    async fn a_target_renewed_by_the_landing_check_counts_as_landed() {
+        let e = env();
+        let (old, renewed) = (auth("ws-b", "old"), auth("ws-b", "renewed"));
+        e.slot(A, "a");
+        e.slot(B, &old);
+        e.live("a");
+        let mut probe = FakeProbe::new(&[("a", A), (&old, B), (&renewed, B)]);
+        probe.refresh.insert(old.clone().into_bytes(), renewed.clone().into_bytes());
+        switch_to_in(&e.store, &probe, &e.home, B).await.unwrap();
+        assert_eq!(e.live_bytes(), renewed.as_bytes());
+        assert_eq!(e.slot_bytes(A), b"a");
+        assert!(!e.home.join("auth.json.brimoria-bak").exists());
+    }
+
+    #[tokio::test]
+    async fn a_leftover_backup_never_blocks_a_switch_and_an_unsaved_login_is_kept() {
+        for (left, kept) in [("a", 0), ("unsaved", 1)] {
+            let e = env();
+            e.slot(A, "a");
+            e.slot(B, "b");
+            e.live("a");
+            let bak = e.home.join("auth.json.brimoria-bak");
+            fs::write(&bak, left).unwrap();
+            switch_to_in(&e.store, &FakeProbe::new(&[("a", A), ("b", B)]), &e.home, B).await.unwrap();
+            assert_eq!(e.live_bytes(), b"b");
+            assert!(!bak.exists());
+            let entries = crate::recovery::list(&e.store).unwrap();
+            assert_eq!(entries.len(), kept);
+            if let Some(entry) = entries.first() {
+                assert_eq!((entry.service, entry.readability), (Service::Codex, "readable"));
+                let (_, dir) = crate::recovery::resolve(&e.store, &entry.id).unwrap();
+                assert_eq!(fs::read(dir.join("auth.json")).unwrap(), left.as_bytes());
+            }
+        }
     }
 
     #[tokio::test]

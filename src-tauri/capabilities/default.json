@@ -27,7 +27,6 @@
     "allow-preview-automation",
     "allow-switch-strategy",
     "allow-list-recovery",
-    "allow-claude-switch-blocked",
     "allow-recover-backup",
     "allow-discard-backup",
     "allow-rollback-switch",

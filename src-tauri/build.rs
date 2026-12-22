@@ -23,7 +23,6 @@ fn main() {
             "preview_automation",
             "switch_strategy",
             "list_recovery",
-            "claude_switch_blocked",
             "recover_backup",
             "discard_backup",
             "rollback_switch",

@@ -131,7 +131,18 @@ fn refuses_a_live_home_inside_the_app_root_and_detects_unresolved_backup_custody
             check_recovery(&fixture.data, &fixture.codex),
             Err(Issue::RecoveryRequired)
         );
-        fs::remove_dir(dir.join("pending")).unwrap();
+        for (manifest, finished) in [
+            (r#"{"phase":"Published"}"#, true),
+            (r#"{"phase":"RolledBack"}"#, true),
+            (r#"{"state":"invalid_grant"}"#, true),
+            (r#"{"phase":"Config"}"#, false),
+            (r#"{"state":"pending"}"#, false),
+            ("damaged", false),
+        ] {
+            fs::write(dir.join("pending/manifest.json"), manifest).unwrap();
+            assert_eq!(check_recovery(&fixture.data, &fixture.codex).is_ok(), finished, "{manifest}");
+        }
+        fs::remove_dir_all(dir.join("pending")).unwrap();
     }
     assert_eq!(check_recovery(&fixture.data, &fixture.codex), Ok(()));
     fixture.assert_preserved();
