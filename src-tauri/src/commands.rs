@@ -1032,9 +1032,10 @@ pub async fn rollback_switch(state: State<'_, AppState>, id: String, confirmed: 
 }
 
 #[tauri::command]
-pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>, backups: Option<bool>) {
+pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>, backups: Option<bool>, claude_sign_in: Option<bool>) {
     if accounts == Some(true) { let _ = app.emit_to("main", "navigate-accounts", ()); }
     if backups == Some(true) { let _ = app.emit_to("main", "navigate-backups", ()); }
+    if claude_sign_in == Some(true) { let _ = app.emit_to("main", "navigate-claude-sign-in", ()); }
     crate::tray::show_main(&app);
     if let Some(w) = app.get_webview_window("popup") {
         crate::tray::hide_popup(&w);

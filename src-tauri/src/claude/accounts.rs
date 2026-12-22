@@ -280,7 +280,11 @@ impl ClaudeAccounts {
         auth: CredentialDocument,
         local: ClaudeIdentity,
     ) -> Result<(CredentialDocument, ClaudeIdentity), AccountError> {
-        let remote = self.probe.identity(&auth).await;
+        let remote = if self.vouched(&auth, &local, crate::poller::unix_now()) {
+            Ok(local.clone())
+        } else {
+            self.probe.identity(&auth).await
+        };
         if !CredentialDocument::read(&paths.credentials).is_ok_and(|current| current.same_as(&auth))
             || !auth
                 .identity(&paths.global_config)
@@ -293,6 +297,20 @@ impl ClaudeAccounts {
             return Err(AccountError::UnknownIdentity);
         }
         Ok((auth, remote))
+    }
+    /// An expired token cannot answer a profile request. Its owner still counts as proven when the same grant was verified for the saved slot.
+    pub(super) fn vouched(&self, auth: &CredentialDocument, owner: &ClaudeIdentity, now: i64) -> bool {
+        auth.expired(now) && auth.refresh_grant().is_some() && !self.grant_refused(auth)
+            && self.store.claude_accounts().unwrap_or_default().iter().any(|slot| {
+                account_metadata::load(&slot.dir).is_ok_and(|m| m.claude_identity.is_some_and(|id| id.same_owner(owner)))
+                    && super::grant_binding::bound(&slot.dir, auth)
+            })
+    }
+    fn grant_refused(&self, auth: &CredentialDocument) -> bool {
+        std::fs::read_dir(self.store.root.join("recovery/refresh")).into_iter().flatten().flatten().any(|entry| {
+            super::credentials::read_object(&entry.path().join("manifest.json")).is_ok_and(|m| m["state"] == "invalid_grant")
+                && CredentialDocument::read(&entry.path().join("predecessor")).is_ok_and(|refused| refused.same_lineage(auth))
+        })
     }
     fn unclaimed(&self) -> Result<(), AccountError> {
         let locks = super::locks::ClaudeFileLocks::acquire(
@@ -447,11 +465,8 @@ impl ClaudeAccounts {
             }
             let metadata = account_metadata::load(&target.dir).map_err(|_| AccountError::Store)?;
             let expected = metadata.claude_identity.ok_or(AccountError::UnknownIdentity)?;
-            if !this
-                .probe
-                .identity(&target_auth)
-                .await?
-                .same_owner(&expected)
+            if !this.vouched(&target_auth, &expected, crate::poller::unix_now())
+                && !this.probe.identity(&target_auth).await?.same_owner(&expected)
             {
                 return Err(AccountError::UnknownIdentity);
             }
@@ -501,6 +516,7 @@ impl ClaudeAccounts {
                         None
                     }
                     Err(_) if expected_revision.is_some() => return Err(AccountError::UnknownIdentity),
+                    Err(error @ (AccountError::RateLimited | AccountError::Unreachable)) => return Err(error),
                     Err(_) => return this.unclaimed().map(|_| false),
                 };
                 check(&target, before.as_ref())?;
@@ -903,17 +919,73 @@ pub(crate) mod tests {
                 .await
         );
     }
+    struct ExpiredFails;
+    impl IdentityProbe for ExpiredFails {
+        fn identity<'a>(&'a self, a: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
+            Box::pin(async move {
+                if a.expired(crate::poller::unix_now()) { return Err(AccountError::NeedsLogin); }
+                Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(a).await
+            })
+        }
+    }
+    fn expired_target(root: &Path) -> (Arc<ClaudeAccounts>, StoredAccount, CredentialDocument) {
+        let (mut a, target) = setup(root, 0);
+        Arc::get_mut(&mut a).unwrap().probe = Arc::new(ExpiredFails);
+        let path = target.dir.join(".credentials.json");
+        let mut expired = read_object(&path).unwrap();
+        expired["claudeAiOauth"]["expiresAt"] = 1_000.into();
+        write_atomic(&path, &serde_json::to_vec(&expired).unwrap()).unwrap();
+        (a, target, CredentialDocument { value: expired })
+    }
     #[tokio::test]
-    async fn an_expired_saved_copy_can_refresh_without_a_profile_probe() {
-        struct ExpiredFails;
-        impl IdentityProbe for ExpiredFails {
+    async fn an_expired_bound_login_is_activated_and_left_without_a_probe() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, target, expired) = expired_target(t.path());
+        super::super::grant_binding::record(&target.dir, &expired, Some(1)).unwrap();
+        assert_eq!(a.switch_to(target.key.clone()).await, Ok(()));
+        assert!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(&expired));
+        let previous = a.store.claude_accounts().unwrap().into_iter().find(|s| s.key != target.key).unwrap();
+        assert_eq!(a.switch_to(previous.key).await, Ok(()));
+        assert!(CredentialDocument::read(&a.live.credentials).unwrap().identity(&a.live.global_config).unwrap().organization_uuid == "org-a");
+        assert!(!a.store.root.join("recovery/unclaimed").exists());
+    }
+    #[tokio::test]
+    async fn an_expired_login_without_proof_or_with_a_dead_grant_is_not_activated() {
+        for dead in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target, expired) = expired_target(t.path());
+            let other = CredentialDocument::read(&profile(&t.path().join("other"), "org-c").credentials).unwrap();
+            super::super::grant_binding::record(&target.dir, if dead { &expired } else { &other }, Some(1)).unwrap();
+            if dead {
+                let dir = a.store.root.join("recovery/refresh").join(uuid::Uuid::new_v4().to_string());
+                fs::create_dir_all(&dir).unwrap();
+                write_atomic(&dir.join("predecessor"), &serde_json::to_vec(&expired.value).unwrap()).unwrap();
+                write_atomic(&dir.join("manifest.json"), br#"{"version":1,"state":"invalid_grant"}"#).unwrap();
+            }
+            let before = fs::read(&a.live.credentials).unwrap();
+            assert_eq!(a.switch_to(target.key).await, Err(AccountError::NeedsLogin));
+            assert!(fs::read(&a.live.credentials).unwrap() == before);
+        }
+    }
+    #[tokio::test]
+    async fn a_rate_limited_outgoing_check_leaves_no_blocking_backup() {
+        struct OutgoingLimited;
+        impl IdentityProbe for OutgoingLimited {
             fn identity<'a>(&'a self, a: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
                 Box::pin(async move {
-                    if a.expired(crate::poller::unix_now()) { return Err(AccountError::UnknownIdentity); }
+                    if a.value["fixtureOrg"] == "org-a" { return Err(AccountError::RateLimited); }
                     Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(a).await
                 })
             }
         }
+        let t = tempfile::tempdir().unwrap();
+        let (mut a, target) = setup(t.path(), 0);
+        Arc::get_mut(&mut a).unwrap().probe = Arc::new(OutgoingLimited);
+        assert_eq!(a.switch_to(target.key).await, Err(AccountError::RateLimited));
+        assert_eq!(a.pending_activation(), Ok(()));
+    }
+    #[tokio::test]
+    async fn an_expired_saved_copy_can_refresh_without_a_profile_probe() {
         let t = tempfile::tempdir().unwrap();
         let live = profile(&t.path().join("live"), "org-a");
         let saved = profile(&t.path().join("target"), "org-b");

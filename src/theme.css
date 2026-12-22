@@ -541,6 +541,10 @@ button.link:disabled {
   border: 1px solid var(--line);
 }
 
+.notice.err > .btn {
+  margin-left: auto;
+}
+
 .notice.err {
   border-color: var(--crit);
   background: rgba(239, 68, 68, 0.1);

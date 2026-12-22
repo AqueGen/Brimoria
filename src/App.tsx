@@ -263,6 +263,11 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     setLogin(provider);
   }, []);
 
+  useEffect(() => {
+    const subscription = listen("navigate-claude-sign-in", () => { setPage("accounts"); setDetails(undefined); startLogin("claude"); }).catch(() => undefined);
+    return () => { void subscription.then(off => off?.()); };
+  }, [startLogin]);
+
   const loading = snapshot.takenAt === 0;
   const visibleCredits = visibleAccounts.filter(a => providers.includes(a.service)).flatMap(a => availableResets(a, snapshot.takenAt));
   const expiration = visibleCredits.reduce<number | null>((soonest, credit) =>

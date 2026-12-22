@@ -8,7 +8,7 @@ import { noReady } from "../components/SwitchingStatus";
 import { backAt, dayMonth, hhmm, usageWindowLabel } from "../components/format";
 import { UsageBar, barLevel } from "../components/UsageBar";
 import { severity } from "../components/severity";
-import { errorMessage, SWITCH_BLOCKED, t } from "../i18n";
+import { CLAUDE_NEEDS_LOGIN, errorMessage, SWITCH_BLOCKED, t } from "../i18n";
 import { call } from "../state/tauri";
 import type { AccountView } from "../state/types";
 import type { Service } from "../state/types";
@@ -107,7 +107,8 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
   const presentedAccounts = effectiveAccounts(snapshot.accounts, current.effective).filter(a => providers.includes(a.service));
   const accounts = initialOrder ? orderAccounts(presentedAccounts, order.view) : presentedAccounts;
   const [backups, setBackups] = useState(false);
-  const fail = (e: unknown) => { const raw = e instanceof Error ? e.message : String(e); setBackups(raw === SWITCH_BLOCKED); setError(errorMessage(raw)); };
+  const [signIn, setSignIn] = useState(false);
+  const fail = (e: unknown) => { const raw = e instanceof Error ? e.message : String(e); setBackups(raw === SWITCH_BLOCKED); setSignIn(raw === CLAUDE_NEEDS_LOGIN); setError(errorMessage(raw)); };
 
   useLayoutEffect(() => {
     const element = list.current;
@@ -231,8 +232,9 @@ export function Popup({ initial, initialOrder }: { initial?: GeneralView; initia
           </div>
         )}
       </div>
-      {error && <p className="pmsg crit-t" role="alert">{backups && <strong className="pmsg-title">{t("ui.switchBlockedTitle")}</strong>}{masked && !backups ? t("action.unavailable") : error}
-        {backups && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}</p>}
+      {error && <p className="pmsg crit-t" role="alert">{backups && <strong className="pmsg-title">{t("ui.switchBlockedTitle")}</strong>}{masked && !backups && !signIn ? t("action.unavailable") : error}
+        {backups && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { backups: true }).catch(fail)}>{t("ui.openBackups")}</button>}
+        {signIn && <button type="button" className="btn small pmsg-action" onClick={() => void call("open_main", { claudeSignIn: true }).catch(fail)}>{t("row.signIn")}</button>}</p>}
       <CodexRestartNotice />
       <footer className="pft">
         <span className="quiet popup-updated">{snapshot.takenAt > 0 && t("ui.updatedAt", { time: hhmm(snapshot.takenAt) })}</span>

@@ -192,6 +192,14 @@ test("a Claude switch refused for an expired login offers to sign in", async () 
   await waitFor(() => expect(call).toHaveBeenCalledWith("start_account_login", { service: "claude", alias: null }));
 });
 
+test("the popup sign-in request opens the Claude sign-in", async () => {
+  snap = { takenAt: READY, accounts: [] };
+  render(<App />);
+  await waitFor(() => expect("navigate-claude-sign-in" in handlers).toBe(true));
+  act(() => { handlers["navigate-claude-sign-in"](undefined); });
+  await waitFor(() => expect(call).toHaveBeenCalledWith("start_account_login", { service: "claude", alias: null }));
+});
+
 test("a Codex recovery error keeps its own message and offers no backups button", async () => {
   snap = { takenAt: READY, accounts: [
     { service: "codex", key: "a@x.com", email: "a@x.com", plan: "Plus", active: true, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
