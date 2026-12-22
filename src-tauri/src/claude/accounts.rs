@@ -1,6 +1,6 @@
 use super::{
     credentials::{ClaudeIdentity, CredentialDocument, CredentialError, supported_storage},
-    http::{ClaudeClient, Transport},
+    http::{ClaudeClient, Failure, Transport},
     locks::{ClaudeFileLocks, LockError},
     paths::ClaudePaths,
     refresh::{OperationLease, Ownership, RefreshCoordinator},
@@ -27,6 +27,9 @@ pub(crate) enum AccountError {
     VerificationFailed,
     RecoveryRequired,
     BackupPending,
+    NeedsLogin,
+    RateLimited,
+    Unreachable,
     Store,
     AlreadySaved,
 }
@@ -45,6 +48,9 @@ impl std::fmt::Display for AccountError {
             }
             Self::RecoveryRequired => "Claude recovery is required before retrying",
             Self::BackupPending => "claude.backupPending",
+            Self::NeedsLogin => "claude.needsLogin",
+            Self::RateLimited => "claude.rateLimited",
+            Self::Unreachable => "claude.unreachable",
             Self::Store => "Claude account store unavailable",
             Self::AlreadySaved => "order.alreadySaved",
         })
@@ -70,10 +76,14 @@ impl<T: Transport> IdentityProbe for ClaudeClient<T> {
         auth: &'a CredentialDocument,
     ) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
         Box::pin(async move {
-            self.profile(auth, super::now())
-                .await
-                .value
-                .ok_or(AccountError::UnknownIdentity)
+            let result = self.profile(auth, super::now()).await;
+            result.value.ok_or(match result.request.outcome {
+                Some(Failure::Unauthorized) => AccountError::NeedsLogin,
+                Some(Failure::RateLimited) => AccountError::RateLimited,
+                Some(Failure::Tls) => AccountError::Unreachable,
+                Some(failure) if super::poller::transient(failure) => AccountError::Unreachable,
+                _ => AccountError::UnknownIdentity,
+            })
         })
     }
 }
@@ -833,6 +843,32 @@ pub(crate) mod tests {
                 .organization_uuid
                 == "org-b"
         );
+    }
+    #[tokio::test]
+    async fn a_refused_target_probe_says_why() {
+        use crate::claude::http::{Operation, Reply};
+        struct Fixed(Result<u16, Failure>);
+        impl Transport for Fixed {
+            fn get<'a>(&'a self, _: Operation, _: &'a str) -> BoxFuture<'a, Result<Reply, Failure>> {
+                Box::pin(async move { self.0.map(|status| Reply { status, retry_after: None, body: b"{}".to_vec() }) })
+            }
+        }
+        for (reply, expected) in [
+            (Ok(401), AccountError::NeedsLogin),
+            (Ok(429), AccountError::RateLimited),
+            (Ok(503), AccountError::Unreachable),
+            (Err(Failure::Offline), AccountError::Unreachable),
+            (Err(Failure::Tls), AccountError::Unreachable),
+            (Ok(403), AccountError::UnknownIdentity),
+            (Ok(200), AccountError::UnknownIdentity),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut a, target) = setup(t.path(), 0);
+            Arc::get_mut(&mut a).unwrap().probe = Arc::new(ClaudeClient::with_transport(Fixed(reply)));
+            let before = fs::read(&a.live.credentials).unwrap();
+            assert_eq!(a.switch_to(target.key).await, Err(expected), "{reply:?}");
+            assert!(fs::read(&a.live.credentials).unwrap() == before);
+        }
     }
     #[tokio::test]
     async fn unconfirmed_landed_identity_rolls_back_without_losing_outgoing() {

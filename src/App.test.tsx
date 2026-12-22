@@ -177,6 +177,21 @@ test("a Claude switch blocked by a backup says so and opens the backups", async 
   expect(await screen.findByRole("region", { name: t("recovery.title") })).toBeTruthy();
 });
 
+test("a Claude switch refused for an expired login offers to sign in", async () => {
+  snap = { takenAt: READY, accounts: [
+    { service: "claude", key: "a@x.com", email: "a@x.com", plan: "Max", active: true, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+    { service: "claude", key: "b@x.com", email: "b@x.com", plan: "Max", active: false, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },
+  ] };
+  call.mockImplementation((cmd: string) => cmd === "get_snapshot" ? Promise.resolve(snap)
+    : cmd === "switch_account" ? Promise.reject("claude.needsLogin") : Promise.resolve(undefined));
+  render(<App />);
+  await userEvent.click(await screen.findByText("b@x.com"));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain(t("error.claudeNeedsLogin"));
+  await userEvent.click(within(alert).getByRole("button", { name: t("row.signIn") }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith("start_account_login", { service: "claude", alias: null }));
+});
+
 test("a Codex recovery error keeps its own message and offers no backups button", async () => {
   snap = { takenAt: READY, accounts: [
     { service: "codex", key: "a@x.com", email: "a@x.com", plan: "Plus", active: true, saved: true, disabled: false, windows: [], credits: [], blocked: false, headroom: 50, error: null, updatedAt: READY },

@@ -340,6 +340,10 @@ impl ClaudePoller {
             if old.is_some_and(|c| c.retry_at > now) {
                 return None;
             }
+            let refused = old.is_some_and(|c| c.health == Health::NeedsLogin);
+            if !candidate.active && refused && auth.expired(now) {
+                return None;
+            }
             if !candidate.active && candidate.identity.is_none() {
                 return None;
             }
@@ -379,7 +383,7 @@ impl ClaudePoller {
                         auth,
                         ReadResult {
                             value: None,
-                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if proof == Proof::Foreign || old.is_some_and(|c| c.health == Health::UnknownIdentity) {
+                            health: if profile.health == Health::NeedsLogin || refused && proof == Proof::Unknown {Health::NeedsLogin} else if proof == Proof::Foreign || old.is_some_and(|c| c.health == Health::UnknownIdentity) {
                                 Health::UnknownIdentity
                             } else if last.is_some() {
                                 Health::Stale
@@ -979,6 +983,49 @@ mod tests {
             assert_eq!(a.provider.as_ref().unwrap().health,if state=="invalid_grant" {Health::NeedsLogin} else {Health::Unavailable});
             assert!(a.error.is_some());
         }
+    }
+    struct Replies { statuses: Mutex<Vec<u16>>, calls: AtomicUsize }
+    impl Transport for Arc<Replies> {
+        fn get<'a>(&'a self, _: Operation, _: &'a str) -> BoxFuture<'a, Result<Reply, Failure>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Reply { status: self.statuses.lock().unwrap().remove(0), retry_after: None, body: b"{}".to_vec() })
+            })
+        }
+    }
+    fn refused(root: &std::path::Path, statuses: Vec<u16>) -> (ClaudePoller, crate::store::StoredAccount, Arc<Replies>) {
+        let (mut accounts, target) = setup(root, usize::MAX);
+        std::fs::remove_file(&accounts.live.credentials).unwrap();
+        let replies = Arc::new(Replies { statuses: Mutex::new(statuses), calls: AtomicUsize::new(0) });
+        let fixture = Arc::get_mut(&mut accounts).unwrap();
+        fixture.probe = Arc::new(ClaudeClient::with_transport(replies.clone()));
+        fixture.sessions = Arc::new(SessionFixture(super::super::sessions::SessionState::Owned));
+        (ClaudePoller::new(accounts, Arc::new(Reader { seen: Mutex::new(vec![]), change: None }), Arc::new(Refresh(AtomicUsize::new(0)))), target, replies)
+    }
+    #[tokio::test]
+    async fn a_429_after_a_401_keeps_asking_for_sign_in() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, _) = refused(t.path(), vec![401, 429]);
+        fresh(&target.dir.join(".credentials.json"));
+        p.poll_once(100).await.unwrap();
+        let (s, _) = p.poll_once(200).await.unwrap();
+        let provider = s.accounts[0].provider.as_ref().unwrap();
+        assert_eq!(provider.request.as_ref().unwrap().status, Some(429));
+        assert_eq!(provider.health, Health::NeedsLogin);
+        assert_eq!(s.accounts[0].error.as_deref(), Some("needs login"));
+    }
+    #[tokio::test]
+    async fn an_expired_refused_token_is_not_probed_again() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, replies) = refused(t.path(), vec![401]);
+        let path = target.dir.join(".credentials.json");
+        let mut expired = read_object(&path).unwrap();
+        expired["claudeAiOauth"]["expiresAt"] = 1_000.into();
+        crate::store::write_atomic(&path, &serde_json::to_vec(&expired).unwrap()).unwrap();
+        p.poll_once(100).await.unwrap();
+        let (s, _) = p.poll_once(200).await.unwrap();
+        assert_eq!(s.accounts[0].provider.as_ref().unwrap().health, Health::NeedsLogin);
+        assert_eq!(replies.calls.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn unknown_rotated_live_owner_suspends_all_stored_profile_usage_and_refresh_reads() {

@@ -27,7 +27,7 @@ import { CodexRestartNotice, markRestartNoticeSeen, onRestartNoticeSeen, restart
 import { actionError, serviceName } from "./components/automationText";
 import type { AutomationActivity, Preview, SettingsView } from "./state/automation";
 import type { AccountView, Service } from "./state/types";
-import { errorMessage, SWITCH_BLOCKED, t } from "./i18n";
+import { CLAUDE_NEEDS_LOGIN, errorMessage, SWITCH_BLOCKED, t } from "./i18n";
 import { call, devState, listen } from "./state/tauri";
 import { useSnapshot } from "./state/useSnapshot";
 import { useMutation } from "./state/useMutation";
@@ -61,6 +61,7 @@ interface Notice {
   text: string;
   toast?: boolean;
   backups?: boolean;
+  signIn?: boolean;
 }
 
 
@@ -239,7 +240,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
 
   const fail = useCallback((raw: string) => {
     if (raw === SWITCH_BLOCKED && !details) { setNotice(null); setClaudeBlocked(true); return; }
-    setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED });
+    setNotice({ kind: "err", text: raw.startsWith("order.") ? orderError(raw) : errorMessage(raw), backups: raw === SWITCH_BLOCKED, signIn: raw === CLAUDE_NEEDS_LOGIN });
   }, [details]);
   useEffect(() => {
     if (!hasClaude || !snapshot.takenAt) return;
@@ -316,7 +317,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
     void mutation.run(`${account.service}:row:${account.key}`, async () => {
       setNotice(null);
       try { await call("switch_account", { service: account.service, key: account.key }); switched(account); }
-      catch (e) { if (e === SWITCH_BLOCKED) fail(e); else setNotice({ kind: "err", text: actionError(typeof e === "string" ? e.replace(/^action\./, "") : e) }); }
+      catch (e) { if (typeof e === "string" && e.startsWith("claude.")) fail(e); else setNotice({ kind: "err", text: actionError(typeof e === "string" ? e.replace(/^action\./, "") : e) }); }
     });
   };
   const switched = (account: AccountView) => { setBlockCheck(n => n + 1); setNotice({ kind: "ok", toast: account.service === "claude",
@@ -348,8 +349,9 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
         <div className="content">
           {notice && (
             <div className={`notice ${notice.kind}${notice.toast ? " action-toast" : ""}`} role={notice.kind === "err" ? "alert" : "status"}>
-              <span>{masked && !notice.backups ? t(notice.kind === "ok" ? "details.success" : "action.unavailable") : notice.text}</span>
+              <span>{masked && !notice.backups && !notice.signIn ? t(notice.kind === "ok" ? "details.success" : "action.unavailable") : notice.text}</span>
               {notice.backups && <button type="button" className="btn small" onClick={openBackups}>{t("ui.openBackups")}</button>}
+              {notice.signIn && <button type="button" className="btn small" disabled={!!login || busy} onClick={() => startLogin("claude")}>{t("row.signIn")}</button>}
               <button className="x" aria-label={t("app.dismiss")} onClick={() => setNotice(null)}>
                 <Icon name="close" />
               </button>
