@@ -541,14 +541,15 @@ fn plain_login_line(line: &str) -> String {
     plain
 }
 
-fn login_line(line:&str)->Option<String> {
+fn login_line(line: &str) -> Option<String> {
     let plain = plain_login_line(line);
-    let line=plain.trim();
-    if matches!(line,"Starting device code sign-in"|"Waiting for sign-in...") {return Some(line.into());}
-    if line.split_whitespace().any(|word|word=="https://auth.openai.com/codex/device") {return Some("Open https://auth.openai.com/codex/device in your browser".into());}
-    let code=line.strip_prefix("Enter this one-time code: ").unwrap_or(line);
-    if code.len()==10 && code.as_bytes()[4]==b'-' && code.bytes().enumerate().all(|(i,c)| i==4 || c.is_ascii_uppercase() || c.is_ascii_digit()) {return Some(format!("Enter this one-time code: {code}"));}
-    None
+    let url = reqwest::Url::parse(plain.trim()).ok()?;
+    let local = |value: &str| reqwest::Url::parse(value).is_ok_and(|back| back.scheme() == "http"
+        && matches!(back.host_str(), Some("localhost" | "127.0.0.1")) && back.port().is_some() && back.path() == "/auth/callback");
+    (url.as_str().starts_with("https://auth.openai.com/oauth/authorize?")
+        && url.query_pairs().any(|(key, value)| key == "redirect_uri" && local(&value))
+        && !url.query_pairs().any(|(key, _)| matches!(key.as_ref(), "code" | "access_token" | "refresh_token" | "id_token" | "token")))
+        .then(|| url.into())
 }
 
 fn pipe_lines(
@@ -660,8 +661,15 @@ async fn finish_claude_login(st: &AppState, accounts: &Arc<ClaudeAccounts>, mut 
         }
         std::future::pending::<&'static str>().await
     };
+    let opened = async {
+        if let Some(claude) = &job.claude && let Some(prompt) = claude.wait_for_opened(&job.dir).await {
+            emit(LoginEvent::ClaudePrompt(prompt));
+        }
+        std::future::pending::<()>().await
+    };
     let exit = tokio::select! {
         s = job.child.wait() => Ok(Some(s)),
+        () = opened => unreachable!(),
         _ = &mut job.cancel => Ok(None),
         error = prompt_timeout => Err(error),
     };
@@ -874,7 +882,13 @@ fn emitter(app: &AppHandle) -> Emit {
                 app.emit("login-done", p)
             }
             LoginEvent::Progress(p) => app.emit("login-progress", p),
-            LoginEvent::ClaudePrompt(prompt) => app.emit_to("main", "claude-login-prompt", prompt),
+            LoginEvent::ClaudePrompt(prompt) => {
+                if let claude_login::Prompt::Opened { url } = &prompt {
+                    let (app, url) = (app.clone(), url.clone());
+                    tauri::async_runtime::spawn_blocking(move || app.opener().open_url(url, None::<&str>));
+                }
+                app.emit_to("main", "claude-login-prompt", prompt)
+            }
         };
     })
 }
@@ -1249,7 +1263,7 @@ pub async fn cancel_account_login(app: AppHandle, state: State<'_, AppState>) ->
 pub(crate) async fn open_claude_login_url(app: AppHandle, state: State<'_, AppState>) -> Result<(), &'static str> {
     let url = state.login.lock().await.as_ref()
         .and_then(|run| run.claude.as_ref())
-        .and_then(|claude| claude.url.get()).cloned()
+        .and_then(|claude| claude.opened.get().or(claude.url.get())).cloned()
         .ok_or("login.claudeOpenFailed")?;
     tokio::task::spawn_blocking(move || app.opener().open_url(url.as_str(), None::<&str>))
         .await.map_err(|_| "login.claudeOpenFailed")?.map_err(|_| "login.claudeOpenFailed")
@@ -1617,8 +1631,11 @@ mod tests {
     #[test]
     fn login_output_allowlist_rejects_arbitrary_text_queries_and_secret_sentinels() {
         for line in ["synthetic-private-output", "accessToken=synthetic-private-output", "https://auth.openai.com/codex/device?token=synthetic-private-output", "https://claude.ai/oauth/authorize?code=synthetic-private-output"] {assert!(login_line(line).is_none());}
-        assert!(login_line("\u{1b}[32mABCD-12345\u{1b}[0m").is_some());
-        assert_eq!(login_line("Open https://auth.openai.com/codex/device in your browser").as_deref(),Some("Open https://auth.openai.com/codex/device in your browser"));
+        let link = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_fixture&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid+profile&code_challenge=fixture&code_challenge_method=S256&state=fixture";
+        assert_eq!(login_line(&format!("\u{1b}[94m{link}\u{1b}[0m")).as_deref(), Some(link));
+        for bad in [link.replace("127.0.0.1", "example.test"), format!("{link}&access_token=synthetic"), link.replace("auth.openai.com", "auth.openai.com.example.test"), format!("see {link}")] {
+            assert!(login_line(&bad).is_none(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -1770,14 +1787,15 @@ mod tests {
     #[tokio::test]
     async fn login_success_saves_account_and_removes_temp_home() {
         let e = env();
+        const LINK: &str = "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback";
         let (emit, events) = recorder();
         let dir = e.t.path().join("login").join("1");
-        let job = begin_login(&e.st, dir.clone(), shell(&["echo", "Waiting", "for", "sign-in..."]), &emit).await.unwrap();
+        let job = begin_login(&e.st, dir.clone(), shell(&["echo", LINK]), &emit).await.unwrap();
         assert!(dir.is_dir());
         finish_login(&e.st, &LoginProbe(Some("new@x.com (free)")), job, &emit).await;
         assert!(!dir.exists());
         assert!(e.st.login.lock().await.is_none());
-        assert!(events.lock().unwrap().iter().any(|e| matches!(e, LoginEvent::Output(o) if o.line.trim() == "Waiting for sign-in...")));
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, LoginEvent::Output(o) if o.line == LINK)));
         assert_eq!(done_events(&events), [LoginDone { ok: true, key: Some("new@x.com (free)".into()), error: None }]);
         let saved = e.st.store.list(Service::Codex).into_iter().find(|a| a.key == "new@x.com (free)").unwrap();
         assert_eq!(std::fs::read_to_string(saved.dir.join("auth.json")).unwrap(), "fresh");

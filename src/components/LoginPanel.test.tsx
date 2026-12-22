@@ -109,3 +109,23 @@ test("Claude fallback opens only on request and stays as the user left it when t
   act(() => emit("claude-login-prompt", { kind: "browser", url: "https://claude.com/cai/oauth/authorize?response_type=code" }));
   expect(fallback.open).toBe(true);
 });
+
+test("the code field disappears once Claude Code opened a tab that returns by itself", async () => {
+  const handlers = new Map<string, (payload: never) => void>();
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    handlers.set(event, handler);
+    return () => handlers.delete(event);
+  });
+  vi.mocked(call).mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  render(<LoginPanel service="claude" onClose={vi.fn()} onAdded={vi.fn()} onError={vi.fn()} />);
+  const emit = (value: unknown) => handlers.get("claude-login-prompt")?.(value as never);
+  act(() => {
+    emit({ kind: "code" });
+    emit({ kind: "opened", url: "https://claude.com/cai/oauth/authorize?returns" });
+    emit({ kind: "browser", url: "https://claude.com/cai/oauth/authorize?manual" });
+  });
+  await user.click(screen.getByText("No sign-in tab opened?"));
+  expect(screen.getByText("https://claude.com/cai/oauth/authorize?returns")).toBeTruthy();
+  expect(screen.queryByLabelText("Paste the code from Claude if the browser shows one")).toBeNull();
+});

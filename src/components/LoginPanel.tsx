@@ -10,14 +10,6 @@ interface Done {
   error?: string;
 }
 
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-const URL_RE = /https?:\/\/[^\s"'<>]+/;
-const CODE_RE = /\b[A-Z0-9]{4,}-[A-Z0-9]{4,}\b/;
-
-function copy(text: string) {
-  navigator.clipboard?.writeText(text).catch(() => {});
-}
-
 export function LoginPanel({
   service = "codex",
   masked = false,
@@ -35,11 +27,9 @@ export function LoginPanel({
   onAdded: (key: string) => void;
   onError: (message: string) => void;
 }) {
-  const [lines, setLines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [details, setDetails] = useState(false);
   const [phase, setPhase] = useState("waiting_for_browser");
-  const [claudeUrl, setClaudeUrl] = useState<string>();
+  const [link, setLink] = useState<{ url: string; returns: boolean }>();
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [needsCode, setNeedsCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -58,15 +48,16 @@ export function LoginPanel({
       });
     Promise.all([
       track(listen<{service: Service; phase: string}>("login-progress", e => {if (e.service === service) setPhase(e.phase);})),
-      ...(service === "claude" ? [track(listen<{ kind: "browser"; url: string } | { kind: "code" } | { kind: "rejected" }>("claude-login-prompt", prompt => {
-        if (prompt.kind === "browser") setClaudeUrl(prompt.url);
+      ...(service === "claude" ? [track(listen<{ kind: "browser" | "opened"; url: string } | { kind: "code" } | { kind: "rejected" }>("claude-login-prompt", prompt => {
+        if (prompt.kind === "opened") setLink({ url: prompt.url, returns: true });
+        else if (prompt.kind === "browser") setLink(current => current ?? { url: prompt.url, returns: false });
         else if (prompt.kind === "code") setNeedsCode(true);
         else setFeedback({ text: t("login.claudeCodeRejected"), error: true });
       }))] : []),
       track(
-        listen<{ line: string }>("login-output", (e) =>
-          setLines((l) => [...l, e.line.replace(ANSI_RE, "")]),
-        ),
+        listen<{ line: string }>("login-output", (e) => {
+          if (service === "codex") setLink({ url: e.line, returns: true });
+        }),
       ),
       track(
         listen<Done>("login-done", (d) => {
@@ -94,14 +85,8 @@ export function LoginPanel({
     };
   }, [onAdded, onClose, onError, service, placement, enrollmentOnly]);
 
-  const text = lines.join("\n");
-  const url = text.match(URL_RE)?.[0].replace(/[.,)]+$/, "");
-  const code = text.match(CODE_RE)?.[0];
-  const latest = [...lines].reverse().find((l) => l.trim() && !URL_RE.test(l) && !(code && l.includes(code)))?.trim();
-  const status = latest === "Starting device code sign-in" ? t("login.starting")
-    : !latest || latest === "Waiting for sign-in..." ? t("login.waiting") : latest;
-  const claudeStatus = phase === "verifying" ? t("login.verifying")
-    : claudeUrl || needsCode ? t("login.browser") : t("login.waitingForLink");
+  const status = phase === "verifying" ? t("login.verifying")
+    : link || needsCode ? t("login.browser") : t("login.waitingForLink");
 
   const openBrowser = async () => {
     setFeedback(undefined);
@@ -109,9 +94,9 @@ export function LoginPanel({
     catch { setFeedback({ text: t("login.claudeOpenFailed"), error: true }); }
   };
   const copyLink = async () => {
-    if (!claudeUrl) return;
+    if (!link) return;
     try {
-      await navigator.clipboard.writeText(claudeUrl);
+      await navigator.clipboard.writeText(link.url);
       setFeedback({ text: t("login.linkCopied") });
     } catch { setFeedback({ text: t("login.linkCopyFailed"), error: true }); }
   };
@@ -141,18 +126,18 @@ export function LoginPanel({
   return (
     <div className="login-panel">
       <h3>{t(service === "claude" ? "login.claudeTitle" : "login.title")}</h3>
-      {service === "claude" && !error && <p className="quiet status" role="status">{claudeStatus}</p>}
-      {service === "claude" && (claudeUrl || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen}>
-        <summary onClick={event => { event.preventDefault(); setFallbackOpen(open => !open); }}>{t("login.claudeFallback")}</summary>
+      {!error && <p className="quiet status" role="status">{status}</p>}
+      {(link || needsCode) && !error && phase !== "verifying" && <details className="claude-login-fallback" open={fallbackOpen}>
+        <summary onClick={event => { event.preventDefault(); setFallbackOpen(open => !open); }}>{t(link?.returns ? "login.noTab" : "login.claudeFallback")}</summary>
         <div className="claude-login-fallback-body">
-        {claudeUrl && <>
-          <code className="claude-login-url mono" title={claudeUrl}>{claudeUrl}</code>
+        {link && <>
+          <code className="claude-login-url mono" title={link.url}>{link.url}</code>
           <div className="panel-actions">
-            <button className="btn" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>
+            {service === "claude" && <button className="btn" onClick={() => void openBrowser()}>{t("login.openBrowser")}</button>}
             <button className="btn" onClick={() => void copyLink()}>{t("login.copyLink")}</button>
           </div>
         </>}
-        {needsCode && <form className="claude-login-code" onSubmit={event => { event.preventDefault(); void submitCode(); }}>
+        {needsCode && !link?.returns && <form className="claude-login-code" onSubmit={event => { event.preventDefault(); void submitCode(); }}>
           <label>{t("login.pasteClaudeCode")}
             <input ref={codeInput} type="password" autoComplete="off" maxLength={2048} required readOnly={submitting} />
           </label>
@@ -160,32 +145,9 @@ export function LoginPanel({
         </form>}
         </div>
       </details>}
-      {service === "codex" && url && (
-        <div className="kv">
-          <span className="k">{t("login.open")}</span>
-          <code className="mono">{url}</code>
-          <button className="btn small" onClick={() => copy(url)}>
-            {t("login.copy")}
-          </button>
-        </div>
-      )}
-      {service === "codex" && code && (
-        <div className="kv">
-          <span className="k">{t("login.code")}</span>
-          <code className="mono code">{code}</code>
-          <button className="btn small" onClick={() => copy(code)}>
-            {t("login.copy")}
-          </button>
-        </div>
-      )}
-      {!error && service !== "claude" && <p className="quiet status" role="status">{masked ? t("login.waiting") : status}</p>}
-      {details && !masked && <pre className="log mono">{text}</pre>}
       {feedback && <p className={feedback.error ? "err" : "quiet"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       {error && <p className="err" role="alert">{masked && service !== "claude" ? t("login.failed") : error}</p>}
       <div className="panel-actions">
-        {service === "codex" && <button className="btn small" onClick={() => setDetails((d) => !d)}>
-          {details ? t("login.hide") : t("login.show")}
-        </button>}
         {error ? (
           <button className="btn" onClick={onClose}>
             {t("login.close")}

@@ -9,17 +9,24 @@ use std::{path::Path, process::Stdio, sync::{Arc, OnceLock, atomic::{AtomicBool,
 use tokio::{io::AsyncWriteExt, process::{ChildStdin, Command}, sync::{Mutex, Notify}};
 
 pub(crate) const TIMEOUT: &str = "login.claudeTimeout";
+const OPENED_LINK: &str = "opened-link";
+#[cfg(windows)]
+const LINK_CATCHER: (&str, &str) = ("open-link.cmd", "@echo off\r\n>\"%~dp0opened-link\" echo %*\r\n");
+#[cfg(not(windows))]
+const LINK_CATCHER: (&str, &str) = ("open-link", "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$(dirname \"$0\")/opened-link\"\n");
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Prompt {
     Browser { url: String },
+    Opened { url: String },
     Code,
     Rejected,
 }
 
 pub(crate) struct Interaction {
     pub url: OnceLock<Url>,
+    pub opened: OnceLock<Url>,
     prompted: Notify,
     awaiting_code: AtomicBool,
     stdin: Mutex<Option<ChildStdin>>,
@@ -27,7 +34,7 @@ pub(crate) struct Interaction {
 
 impl Interaction {
     pub fn new(stdin: Option<ChildStdin>) -> Self {
-        Self { url: OnceLock::new(), prompted: Notify::new(), awaiting_code: AtomicBool::new(false), stdin: Mutex::new(stdin) }
+        Self { url: OnceLock::new(), opened: OnceLock::new(), prompted: Notify::new(), awaiting_code: AtomicBool::new(false), stdin: Mutex::new(stdin) }
     }
 
     pub fn observe(&self, line: &str) -> Option<Prompt> {
@@ -56,6 +63,22 @@ impl Interaction {
 
     pub async fn wait_for_prompt(&self, timeout: std::time::Duration) -> Result<(), &'static str> {
         tokio::time::timeout(timeout, self.prompted.notified()).await.map_err(|_| TIMEOUT)
+    }
+
+    pub async fn wait_for_opened(&self, dir: &Path) -> Option<Prompt> {
+        for _ in 0..200 {
+            if let Some(url) = std::fs::read_to_string(dir.join(OPENED_LINK)).ok()
+                .filter(|link| link.ends_with('\n'))
+                .and_then(|link| authorization_url(link.trim().trim_matches('"')))
+                .filter(|url| url.query_pairs().any(|(key, value)| key == "redirect_uri" && value.starts_with("http://")))
+            {
+                self.opened.set(url.clone()).ok()?;
+                self.prompted.notify_one();
+                return Some(Prompt::Opened { url: url.into() });
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        None
     }
 
     pub async fn submit(&self, code: &str) -> Result<(), &'static str> {
@@ -181,6 +204,26 @@ mod link_tests {
         interaction.wait_for_prompt(std::time::Duration::from_millis(20)).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn the_link_that_claude_opens_is_caught_and_needs_no_code() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sign in & тест");
+        prepare(&dir).unwrap();
+        let link = |redirect: &str| format!("https://claude.com/cai/oauth/authorize?code=true&client_id={CLIENT}&response_type=code&redirect_uri={redirect}&code_challenge={STATE}&code_challenge_method=S256&state={STATE}");
+        let local = link("http%3A%2F%2Flocalhost%3A54545%2Fcallback");
+        let status = std::process::Command::new(dir.join(LINK_CATCHER.0)).arg(&local).status().unwrap();
+        assert!(status.success());
+        let interaction = Interaction::new(None);
+        assert_eq!(interaction.wait_for_opened(&dir).await, Some(Prompt::Opened { url: local.clone() }));
+        assert_eq!(interaction.opened.get().unwrap().as_str(), local);
+        for other in [link(CALLBACK), "https://example.test/?redirect_uri=http://localhost:1/callback".into()] {
+            std::fs::write(dir.join(OPENED_LINK), other + "\n").unwrap();
+            let interaction = Interaction::new(None);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(150), interaction.wait_for_opened(&dir)).await.is_err());
+            assert!(interaction.opened.get().is_none());
+        }
+    }
+
     #[test]
     fn rejection_line_maps_to_rejected_only_after_the_code_prompt() {
         let interaction = Interaction::new(None);
@@ -210,6 +253,7 @@ pub(crate) fn command(executable: &Path, dir: &Path) -> Result<Command, AccountE
         ("TMP", dir.join("tmp")),
         ("CLAUDE_CONFIG_DIR", dir.join("config")),
         ("CLAUDE_SECURESTORAGE_CONFIG_DIR", dir.join("secure")),
+        ("BROWSER", dir.join(LINK_CATCHER.0)),
     ] {
         command.env(name, path);
     }
@@ -242,6 +286,10 @@ pub(crate) fn prepare(dir: &Path) -> Result<ClaudePaths, AccountError> {
     ] {
         super::private_fs::private_dir(&path).map_err(|_| AccountError::Store)?;
     }
+    let catcher = dir.join(LINK_CATCHER.0);
+    std::fs::write(&catcher, LINK_CATCHER.1).map_err(|_| AccountError::Store)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&catcher, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|_| AccountError::Store)?;
     ClaudePaths::resolve(dir, Some(&dir.join("config")), Some(&dir.join("secure")))
         .map_err(|_| AccountError::Store)
 }
@@ -348,6 +396,7 @@ mod tests {
             "TMP",
             "CLAUDE_CONFIG_DIR",
             "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+            "BROWSER",
         ] {
             assert!(Path::new(env[name].as_ref().unwrap()).starts_with(&dir));
         }

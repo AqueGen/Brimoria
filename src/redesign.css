@@ -272,8 +272,6 @@
 .surface-dialog .login-panel h3 { font-size: 16px; }
 .surface-dialog .panel-actions { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
 .surface-dialog .claude-login-code { margin-top: 0; }
-.surface-dialog .login-panel .kv { margin: 0; }
-.surface-dialog .login-panel .kv .k { flex: none; width: auto; min-width: 5.5em; }
 .claude-login-fallback summary { cursor: pointer; color: var(--sub); text-decoration: underline dotted; text-underline-offset: 3px; }
 .claude-login-fallback summary:hover { color: var(--fg); }
 .claude-login-fallback-body { display: grid; gap: 10px; margin-top: 10px; min-width: 0; }

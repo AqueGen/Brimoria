@@ -257,31 +257,18 @@ test("while the panel is open there is no second entry point", async () => {
   expect((screen.getByRole("button", { name: "Add account" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-test("device sign-in panel shows url and code once each and a one-line status", async () => {
+test("Codex sign-in finishes in the browser and shows no code", async () => {
   render(<App />);
   await userEvent.click(await signInBtn());
   await waitFor(() => expect(call).toHaveBeenCalledWith("start_codex_login", { enrollmentOnly: true }));
-  act(() => handlers["login-output"]({ line: "Open https://auth.example.com/device." }));
-  act(() => handlers["login-output"]({ line: "Code: ABCD-12345" }));
-  act(() => handlers["login-output"]({ line: "Waiting for sign-in..." }));
-  expect(screen.getByText("https://auth.example.com/device")).toBeTruthy();
-  expect(screen.getAllByText("ABCD-12345")).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(2);
-  expect(screen.getByText("Waiting for sign-in...")).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: "Show details" }));
-  expect(screen.getAllByText(/ABCD-12345/).length).toBe(2);
+  act(() => handlers["login-output"]({ line: "https://auth.openai.com/oauth/authorize?response_type=code" }));
+  expect(screen.getByText(/no code needed/)).toBeTruthy();
+  await userEvent.click(screen.getByText("No sign-in tab opened?"));
+  expect(screen.getByText("https://auth.openai.com/oauth/authorize?response_type=code")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+  expect(document.querySelector(".login-panel input")).toBeNull();
   act(() => handlers["login-done"]({ ok: true, key: "new@x.com" }));
   expect(await screen.findByText("Added new@x.com")).toBeTruthy();
-});
-
-test("ansi colour codes are stripped from login lines", async () => {
-  render(<App />);
-  await userEvent.click(await signInBtn());
-  await waitFor(() => expect(call).toHaveBeenCalledWith("start_codex_login", { enrollmentOnly: true }));
-  act(() => handlers["login-output"]({ line: "Open \u001b[94mhttps://auth.example.com/x\u001b[0m" }));
-  act(() => handlers["login-output"]({ line: "Code \u001b[1mWXYZ-98765\u001b[0m" }));
-  expect(screen.getByText("https://auth.example.com/x")).toBeTruthy();
-  expect(screen.getByText("WXYZ-98765")).toBeTruthy();
 });
 
 test("a failed start closes the panel and shows the error", async () => {

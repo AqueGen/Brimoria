@@ -582,45 +582,6 @@ button.link:disabled {
   font-size: 13px;
 }
 
-.kv {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-  min-width: 0;
-}
-
-.kv .k {
-  width: 40px;
-  color: var(--sub);
-}
-
-.kv code {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-
-.kv code.code {
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-}
-
-.log {
-  margin: 8px 0;
-  padding: 8px;
-  max-height: 90px;
-  overflow: auto;
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--sub);
-  font-size: 11px;
-  white-space: pre-wrap;
-}
-
 .err {
   color: var(--crit);
   margin: 6px 0;
