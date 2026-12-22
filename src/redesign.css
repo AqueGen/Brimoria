@@ -482,7 +482,7 @@
   }
   .redesign .ledger-row > .drag-handle { width: 16px; }
   .redesign .ledger-row > .who { display: contents; }
-  .ledger-row > .who > .ledger-name { grid-row: 1; grid-column: identity / weekly; min-height: 30px; }
+  .ledger-row > .who > .ledger-name { grid-row: 1; grid-column: identity / span 2; min-height: 30px; }
   .ledger-row:has(> .ledger-action:empty) > .who > .ledger-name { grid-column: identity / weekly-end; }
   .ledger-row > .who > .ledger-state { grid-row: 2; grid-column: identity; align-self: start; }
   .ledger-row > .who > .ledger-state > .quiet { margin: 0; }
