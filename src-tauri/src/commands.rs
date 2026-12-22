@@ -265,13 +265,13 @@ fn codex_operation_error(error:accounts::SwitchError)->String {
         accounts::SwitchError::Probe(_)=>"could not check which Codex account is signed in".into(),
         accounts::SwitchError::NotLoggedIn=>"Codex is not signed in".into(),
         accounts::SwitchError::AlreadySaved=>OrderIssue::AlreadySaved.to_string(),
-        accounts::SwitchError::IdentityMismatch {..}=>"Codex login identity could not be confirmed; recovery may be required".into(),
+        accounts::SwitchError::IdentityMismatch { got: accounts::Probed::NotLoggedIn, .. }=>"needs login".into(),
+        accounts::SwitchError::IdentityMismatch {..}=>"the saved Codex login could not be confirmed; the previous login was restored".into(),
         accounts::SwitchError::Io(_)=>"action.unavailable".into(),
         accounts::SwitchError::Preflight(reason)=>match reason {
             ActionError::Busy => "action.busy",
-            ActionError::Superseded => "action.superseded",
+            ActionError::Superseded | ActionError::RecoveryRequired => "action.superseded",
             ActionError::UnsafeSession => "action.unsafeSession",
-            ActionError::RecoveryRequired => "action.recoveryRequired",
             ActionError::VerificationFailed => "action.verificationFailed",
             ActionError::Unavailable => "action.unavailable",
             ActionError::InvalidModels => "action.invalidModels",
@@ -681,6 +681,7 @@ async fn finish_claude_login(st: &AppState, accounts: &Arc<ClaudeAccounts>, mut 
                 let key = claude_login::enroll(accounts, &paths, alias.as_deref(), job.enrollment_only, verified).await.map_err(|e| e.to_string())?;
                 let id = accounts.store.metadata(Service::Claude, &key).ok().map(|metadata| metadata.id);
                 record_enrollment(st, Service::Claude, id, job.placement);
+                accounts.renew_live(&key).await;
                 Ok(key)
             };
             tokio::select! {
@@ -963,21 +964,6 @@ pub(crate) fn get_automation_activity(state: State<'_, AppState>) -> [Automation
 }
 
 #[tauri::command]
-pub async fn claude_switch_blocked(state: State<'_, AppState>) -> Result<Option<bool>, String> {
-    let Ok(_permit) = state.operation() else { return Ok(None) };
-    let Ok(accounts) = state.claude_accounts() else { return Ok(Some(false)) };
-    let _gate = accounts.coordinator.gate.lock().await;
-    let Ok(_lease) = crate::claude::refresh::OperationLease::acquire(&state.store) else { return Ok(None) };
-    let check = accounts.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || check.pending_activation()).await.map_err(|_| "action.unavailable")?;
-    Ok(match result {
-        Ok(()) => Some(false),
-        Err(crate::claude::accounts::AccountError::BackupPending) => Some(true),
-        Err(_) => None,
-    })
-}
-
-#[tauri::command]
 pub async fn list_recovery(state: State<'_, AppState>) -> Result<Vec<crate::recovery::RecoveryEntry>, String> {
     let _permit = state.operation().map_err(|_| "action.busy")?;
     let accounts = state.claude_accounts()?;
@@ -1019,7 +1005,7 @@ pub(crate) async fn rollback_interrupted_switch(state: &AppState, id: String, co
     let history = state.journal.as_ref().map(|journal| journal.switch(Service::Claude, JournalReason::Recovery));
     let result = state.claude_accounts()?.rollback_interrupted(id, history.clone()).await;
     if result.is_err() && let Some(history) = &history {
-        history.unsuccessful(true, matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired | crate::claude::accounts::AccountError::BackupPending)));
+        history.unsuccessful(true, matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired)));
     }
     state.refresh_all();
     result.map_err(|error| error.to_string())
@@ -1032,9 +1018,10 @@ pub async fn rollback_switch(state: State<'_, AppState>, id: String, confirmed: 
 }
 
 #[tauri::command]
-pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>, backups: Option<bool>) {
+pub fn open_main(app: tauri::AppHandle, accounts: Option<bool>, backups: Option<bool>, claude_sign_in: Option<bool>) {
     if accounts == Some(true) { let _ = app.emit_to("main", "navigate-accounts", ()); }
     if backups == Some(true) { let _ = app.emit_to("main", "navigate-backups", ()); }
+    if claude_sign_in == Some(true) { let _ = app.emit_to("main", "navigate-claude-sign-in", ()); }
     crate::tray::show_main(&app);
     if let Some(w) = app.get_webview_window("popup") {
         crate::tray::hide_popup(&w);
@@ -1070,7 +1057,7 @@ pub async fn switch_account(app: AppHandle, state: State<'_, AppState>, service:
                 let _ = app.emit("account-order", order);
             }
             if result != Ok(true) && let Some(history) = &history {
-                history.unsuccessful(result.is_err(), matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired | crate::claude::accounts::AccountError::BackupPending)));
+                history.unsuccessful(result.is_err(), matches!(result, Err(crate::claude::accounts::AccountError::RecoveryRequired)));
             }
             result.map_err(|e| e.to_string())?
         }
@@ -1478,7 +1465,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn reopened_switch_recovery_requires_confirmation_preserves_divergence_and_restores_known_pair() {
-        use crate::claude::{accounts::tests::setup, credentials::CredentialDocument, transaction::{Transaction,Expected}};
+        use crate::claude::{accounts::tests::setup, credentials::CredentialDocument, transaction::{Transaction,Expected,Live}};
         for divergent in [false,true] {
             let mut e=env();
             let (accounts,target)=setup(&e.t.path().join("claude"),usize::MAX);
@@ -1488,7 +1475,7 @@ mod tests {
             let old_id=old.identity(&accounts.live.global_config).unwrap();
             let next=CredentialDocument::read(&target.dir.join(".credentials.json")).unwrap();
             let next_id=crate::account_metadata::load(&target.dir).unwrap().claude_identity.unwrap();
-            let tx=Transaction::prepare_checked(&accounts.live,&target.dir.join(".credentials.json"),&target.dir.join("oauth-account.json"),&accounts.store.root.join("recovery/switch"),Expected{live:Some((&old,&old_id)),target:(&next,&next_id)}).unwrap();
+            let tx=Transaction::prepare_checked(&accounts.live,&target.dir.join(".credentials.json"),&target.dir.join("oauth-account.json"),&accounts.store.root.join("recovery/switch"),Expected{live:Live::Verified(&old,&old_id),target:(&next,&next_id)}).unwrap();
             tx.interrupt_after_credentials().unwrap_err();
             let id=crate::recovery::list(&accounts.store).unwrap()[0].id.clone();
             assert!(crate::recovery::discard(&accounts.store,&id,true).is_err());
@@ -1562,6 +1549,15 @@ mod tests {
         let r = switch_codex(&e.st, &probe, &e.live, Service::Codex, "nobody (free)").await;
         assert_eq!(r, Err("no saved Codex login for nobody (free)".to_string()));
         assert!(refreshed(&e.st).await);
+    }
+
+    #[test]
+    fn a_restored_codex_login_is_never_reported_as_a_pending_recovery() {
+        let refused = |got| codex_operation_error(accounts::SwitchError::IdentityMismatch { expected: A.into(), got });
+        assert_eq!(refused(accounts::Probed::NotLoggedIn), "needs login");
+        let unconfirmed = refused(accounts::Probed::Unconfirmed("detail".into()));
+        assert!(unconfirmed.ends_with("; the previous login was restored") && !unconfirmed.contains("detail"));
+        assert_eq!(codex_operation_error(accounts::SwitchError::Preflight(ActionError::RecoveryRequired)), "action.superseded");
     }
 
     #[tokio::test]

@@ -73,6 +73,9 @@ pub(crate) fn text(v: &Value) -> Option<String> {
 impl CredentialDocument {
     pub(crate) fn read(path: &Path) -> Result<Self, CredentialError> {
         let value = read_object(path)?;
+        if value["claudeAiOauth"].is_null() {
+            return Err(CredentialError::Absent);
+        }
         if !value["claudeAiOauth"]["accessToken"]
             .as_str()
             .is_some_and(|s| !s.is_empty() && s.len() <= 65_536 && !s.chars().any(char::is_control))
@@ -113,6 +116,11 @@ impl CredentialDocument {
 
     pub(crate) fn expires_soon(&self, now: i64) -> bool {
         self.value["claudeAiOauth"]["expiresAt"].as_i64().is_none_or(|ms| ms <= now.saturating_add(300).saturating_mul(1000))
+    }
+
+    pub(crate) fn outlives(&self, other: &Self) -> bool {
+        let until = |auth: &Self| auth.value["claudeAiOauth"]["expiresAt"].as_i64();
+        until(self).zip(until(other)).is_some_and(|(a, b)| a > b)
     }
 
     pub(crate) fn expired(&self, now: i64) -> bool {

@@ -37,11 +37,11 @@ pub enum RefreshState {
 
 pub(crate) trait Ownership: Send + Sync {
     fn permits<'a>(&'a self, slot: &'a Path, auth: &'a CredentialDocument) -> BoxFuture<'a, bool>;
-    fn adoption_permits<'a>(&'a self, slot: &'a Path, auth: &'a CredentialDocument, _successor: &'a CredentialDocument) -> BoxFuture<'a, bool> {self.permits(slot, auth)}
     fn successor_matches<'a>(
         &'a self,
         slot: &'a Path,
-        auth: &'a CredentialDocument,
+        origin: &'a CredentialDocument,
+        successor: &'a CredentialDocument,
     ) -> BoxFuture<'a, bool>;
 }
 
@@ -49,27 +49,43 @@ pub(crate) struct RefreshReply {
     pub status: u16,
     pub body: Vec<u8>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PostError {
+    NotSent,
+    Unknown,
+}
+const REJECTED_WAIT_S: i64 = 900;
+
+pub(crate) fn marked_refused(slot: &Path, auth: &CredentialDocument) -> bool {
+    match CredentialDocument::read(&slot.join(REFUSED_MARKER)) {
+        Ok(refused) => auth.same_lineage(&refused),
+        Err(super::credentials::CredentialError::Absent) => false,
+        Err(_) => true,
+    }
+}
+pub(crate) const REFUSED_MARKER: &str = ".refresh-refused";
+
 pub(crate) trait RefreshTransport: Send + Sync {
-    fn post<'a>(&'a self, grant: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>>;
+    fn post<'a>(&'a self, grant: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>>;
 }
 
 impl RefreshTransport for ReqwestTransport {
-    fn post<'a>(&'a self, grant: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>> {
+    fn post<'a>(&'a self, grant: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
         Box::pin(async move {
             let body = json!({"grant_type":"refresh_token", "refresh_token":grant, "client_id":"9d1c250a-e61b-44d9-88ed-5944d1962f5e"});
             let mut response = self
                 .client
                 .post("https://platform.claude.com/v1/oauth/token")
                 .header("content-type", "application/json")
-                .body(serde_json::to_vec(&body).map_err(|_| ())?)
+                .body(serde_json::to_vec(&body).map_err(|_| PostError::NotSent)?)
                 .send()
                 .await
-                .map_err(|_| ())?;
+                .map_err(|error| if error.is_connect() { PostError::NotSent } else { PostError::Unknown })?;
             let status = response.status().as_u16();
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            while let Some(chunk) = response.chunk().await.map_err(|_| PostError::Unknown)? {
                 if body.len().saturating_add(chunk.len()) > 1_048_576 {
-                    return Err(());
+                    return Err(PostError::Unknown);
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -108,6 +124,7 @@ struct Intent {
 pub(crate) struct RefreshCoordinator {
     pub(crate) gate: Arc<Mutex<()>>,
     memory: Mutex<HashMap<PathBuf, CredentialDocument>>,
+    waits: Mutex<HashMap<PathBuf, i64>>,
     persistence: Arc<dyn Persistence>,
     pub(crate) revision: AtomicU64,
     pub(crate) closed: AtomicBool,
@@ -126,6 +143,7 @@ impl Default for RefreshCoordinator {
         Self {
             gate: Arc::new(Mutex::new(())),
             memory: Mutex::new(HashMap::new()),
+            waits: Mutex::new(HashMap::new()),
             persistence: Arc::new(Files),
             revision: AtomicU64::new(0),
             closed: AtomicBool::new(false),
@@ -215,6 +233,100 @@ impl RefreshCoordinator {
         .unwrap_or(RefreshState::RecoveryRequired)
     }
 
+    pub(crate) async fn settle(
+        &self,
+        store: &Store,
+        slot: &Path,
+        id: uuid::Uuid,
+        auth: &CredentialDocument,
+        ownership: &dyn Ownership,
+    ) -> Option<RefreshState> {
+        if marked_refused(slot, auth) {
+            return Some(RefreshState::NeedsLogin);
+        }
+        let root = store.root.join("recovery").join("refresh");
+        if super::paths::reject_links(&root).is_err() {
+            return Some(RefreshState::RecoveryRequired);
+        }
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(RefreshState::RecoveryRequired),
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return Some(RefreshState::RecoveryRequired);
+            };
+            let dir = entry.path();
+            let predecessor = match CredentialDocument::read(&dir.join("predecessor")) {
+                Err(super::credentials::CredentialError::Absent) => continue,
+                other => other,
+            };
+            let manifest = match read_object(&dir.join("manifest.json")) {
+                Err(super::credentials::CredentialError::Absent) => {
+                    if predecessor.is_ok_and(|unsent| auth.same_lineage(&unsent)) {
+                        let _ = fs::remove_dir_all(&dir);
+                    }
+                    continue;
+                }
+                other => other,
+            };
+            let Some(intent) = manifest.ok()
+                .and_then(|v| serde_json::from_value::<Intent>(v).ok())
+                .filter(|intent| intent.version == 1)
+            else {
+                match predecessor {
+                    Ok(sent) if auth.same_lineage(&sent) => return Some(RefreshState::NeedsLogin),
+                    Ok(_) => continue,
+                    Err(_) => return Some(RefreshState::RecoveryRequired),
+                }
+            };
+            if intent.account_id != id {
+                continue;
+            }
+            let Ok(predecessor) = predecessor else {
+                return Some(RefreshState::RecoveryRequired);
+            };
+            let stored = CredentialDocument::read(&dir.join("successor")).ok();
+            let successor = match stored {
+                Some(stored) => Some(stored),
+                None => self.memory.lock().await.get(&dir).map(|a| CredentialDocument { value: a.value.clone() }),
+            };
+            if !auth.same_lineage(&predecessor) && !successor.as_ref().is_some_and(|s| auth.same_lineage(s)) {
+                continue;
+            }
+            match intent.state.as_str() {
+                "invalid_grant" => return Some(RefreshState::NeedsLogin),
+                "invalid_client" => {
+                    let _ = fs::remove_dir_all(&dir);
+                    continue;
+                }
+                _ => (),
+            }
+            let Some(successor) = successor else {
+                return Some(RefreshState::NeedsLogin);
+            };
+            let published = if auth.same_as(&successor) {
+                super::grant_binding::advance(slot, &predecessor, &successor).map_err(|_| ())
+            } else if ownership.successor_matches(slot, &predecessor, &successor).await {
+                self.publish(slot, auth, &successor, &predecessor)
+            } else {
+                Err(())
+            };
+            if published.is_err() || fs::remove_dir_all(&dir).is_err() {
+                return Some(RefreshState::RecoveryRequired);
+            }
+            self.memory.lock().await.remove(&dir);
+            return Some(RefreshState::Refreshed);
+        }
+        None
+    }
+
+    async fn rejected(&self, dir: &Path, slot: &Path, now: i64, state: RefreshState) -> RefreshState {
+        self.waits.lock().await.insert(slot.to_owned(), now + REJECTED_WAIT_S);
+        if fs::remove_dir_all(dir).is_err() { RefreshState::RecoveryRequired } else { state }
+    }
+
     async fn run(
         &self,
         store: &Store,
@@ -237,100 +349,16 @@ impl RefreshCoordinator {
         if !expected.is_some_and(|a| auth.same_as(&a)) {
             return RefreshState::Changed;
         }
-        match CredentialDocument::read(&slot.dir.join(".refresh-refused")) {
-            Ok(refused) if auth.same_lineage(&refused) => return RefreshState::NeedsLogin,
-            Ok(_) | Err(super::credentials::CredentialError::Absent) => (),
-            Err(_) => return RefreshState::RecoveryRequired,
-        }
         let Ok(meta) = account_metadata::load(&slot.dir) else {
             return RefreshState::Deferred;
         };
+        if let Some(state) = self.settle(store, &slot.dir, meta.id, &auth, ownership).await {
+            return state;
+        }
+        if self.waits.lock().await.get(&slot.dir).is_some_and(|until| *until > now) {
+            return RefreshState::Deferred;
+        }
         let root = store.root.join("recovery").join("refresh");
-        if super::paths::reject_links(&root).is_err() {
-            return RefreshState::RecoveryRequired;
-        }
-        let entries = match fs::read_dir(&root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if private_dir(&root).is_err() {
-                    return RefreshState::RecoveryRequired;
-                }
-                match fs::read_dir(&root) {
-                    Ok(e) => e,
-                    Err(_) => return RefreshState::RecoveryRequired,
-                }
-            }
-            Err(_) => return RefreshState::RecoveryRequired,
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return RefreshState::RecoveryRequired;
-            };
-            let dir = entry.path();
-            let Ok(v) = read_object(&dir.join("manifest.json")) else {
-                return RefreshState::RecoveryRequired;
-            };
-            let Ok(intent) = serde_json::from_value::<Intent>(v) else {
-                return RefreshState::RecoveryRequired;
-            };
-            if intent.version != 1 {
-                return RefreshState::RecoveryRequired;
-            }
-            if intent.account_id != meta.id {
-                continue;
-            }
-            let predecessor = CredentialDocument::read(&dir.join("predecessor"));
-            if matches!(intent.state.as_str(), "invalid_grant" | "invalid_client") {
-                let Ok(predecessor) = predecessor else {
-                    return RefreshState::RecoveryRequired;
-                };
-                if !auth.same_lineage(&predecessor) {
-                    continue;
-                }
-                return if intent.state == "invalid_grant" {
-                    RefreshState::NeedsLogin
-                } else {
-                    RefreshState::InvalidClient
-                };
-            }
-            let successor = CredentialDocument::read(&dir.join("successor"))
-                .ok()
-                .or_else(|| {
-                    self.memory.try_lock().ok().and_then(|m| {
-                        m.get(&dir).map(|a| CredentialDocument {
-                            value: a.value.clone(),
-                        })
-                    })
-                });
-            let (Ok(predecessor), Some(successor)) = (predecessor, successor) else {
-                return RefreshState::RecoveryRequired;
-            };
-            if !auth.same_as(&predecessor) && !auth.same_as(&successor) {
-                return RefreshState::RecoveryRequired;
-            }
-            if !ownership.adoption_permits(&slot.dir, &auth, &successor).await {
-                return RefreshState::Deferred;
-            }
-            if !auth.same_as(&successor) && !ownership.successor_matches(&slot.dir, &successor).await {
-                return RefreshState::RecoveryRequired;
-            }
-            if !ownership.adoption_permits(&slot.dir, &auth, &successor).await {
-                return RefreshState::Deferred;
-            }
-            let published = if auth.same_as(&successor) {
-                super::grant_binding::advance(&slot.dir, &predecessor, &successor).map_err(|_| ())
-            } else {
-                self.publish(&slot.dir, &auth, &successor, &predecessor)
-            };
-            if published.is_err() {
-                return RefreshState::RecoveryRequired;
-            }
-            if fs::remove_dir_all(&dir).is_err() {
-                return RefreshState::RecoveryRequired;
-            }
-            self.memory.lock().await.remove(&dir);
-            return RefreshState::Refreshed;
-        }
         if !ownership.permits(&slot.dir, &auth).await {return RefreshState::Deferred;}
         if !force && !auth.expires_soon(now) {
             return RefreshState::NotNeeded;
@@ -347,8 +375,7 @@ impl RefreshCoordinator {
             account_id: meta.id,
             state: "pending".into(),
         };
-        if persist(&dir.join("predecessor"), &auth).is_err() || write_intent(&dir, &intent).is_err()
-        {
+        if persist(&dir.join("predecessor"), &auth).is_err() {
             return RefreshState::RecoveryRequired;
         }
         if !ownership.permits(&slot.dir, &auth).await
@@ -358,36 +385,37 @@ impl RefreshCoordinator {
             let _ = fs::remove_dir_all(&dir);
             return RefreshState::Changed;
         }
+        if write_intent(&dir, &intent).is_err() {
+            return RefreshState::RecoveryRequired;
+        }
         let reply = tokio::time::timeout(Duration::from_secs(8), transport.post(grant)).await;
-        let Ok(Ok(reply)) = reply else {
-            return RefreshState::RecoveryRequired;
-        };
-        if reply.body.len() > 1_048_576 {
-            return RefreshState::RecoveryRequired;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(&reply.body) else {
-            return RefreshState::RecoveryRequired;
-        };
-        if matches!(reply.status, 400 | 401 | 403) {
-            let state = match v["error"].as_str() {
-                Some("invalid_grant") => RefreshState::NeedsLogin,
-                Some("invalid_client") => RefreshState::InvalidClient,
-                _ => return RefreshState::RecoveryRequired,
-            };
-            intent.state = if state == RefreshState::NeedsLogin {
-                "invalid_grant"
-            } else {
-                "invalid_client"
+        let reply = match reply {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(PostError::NotSent)) => {
+                return if fs::remove_dir_all(&dir).is_err() { RefreshState::RecoveryRequired } else { RefreshState::Deferred };
             }
-            .into();
-            let _ = write_intent(&dir, &intent);
-            return state;
+            _ => return RefreshState::NeedsLogin,
+        };
+        let body = Some(&reply.body).filter(|b| b.len() <= 1_048_576)
+            .and_then(|b| serde_json::from_slice::<Value>(b).ok());
+        match (reply.status, body.as_ref().and_then(|v| v["error"].as_str())) {
+            (400 | 401 | 403, Some("invalid_grant")) => {
+                intent.state = "invalid_grant".into();
+                let _ = write_intent(&dir, &intent);
+                return RefreshState::NeedsLogin;
+            }
+            (400 | 401 | 403, Some("invalid_client")) => {
+                return self.rejected(&dir, &slot.dir, now, RefreshState::InvalidClient).await;
+            }
+            (400..=499 | 503 | 529, _) => {
+                return self.rejected(&dir, &slot.dir, now, RefreshState::Deferred).await;
+            }
+            _ => (),
         }
-        if !(200..300).contains(&reply.status) {
-            return RefreshState::RecoveryRequired;
-        }
-        let Some(successor) = auth.successor(&v, now) else {
-            return RefreshState::RecoveryRequired;
+        let Some(successor) = body.filter(|_| (200..300).contains(&reply.status))
+            .and_then(|v| auth.successor(&v, now))
+        else {
+            return RefreshState::NeedsLogin;
         };
         let backed_up = self
             .persistence
@@ -401,13 +429,7 @@ impl RefreshCoordinator {
                 },
             );
         }
-        if !ownership.successor_matches(&slot.dir, &successor).await {
-            return RefreshState::RecoveryRequired;
-        }
-        if !ownership.adoption_permits(&slot.dir, &auth, &successor).await
-            || !CredentialDocument::read(&slot.dir.join(".credentials.json"))
-                .is_ok_and(|a| a.same_as(&auth))
-        {
+        if !ownership.successor_matches(&slot.dir, &auth, &successor).await {
             return RefreshState::RecoveryRequired;
         }
         if self.publish(&slot.dir, &auth, &successor, &auth).is_err() {
@@ -485,6 +507,7 @@ mod tests {
             &'a self,
             _: &'a Path,
             _: &'a CredentialDocument,
+            _: &'a CredentialDocument,
         ) -> BoxFuture<'a, bool> {
             Box::pin(async move { self.0 })
         }
@@ -496,7 +519,7 @@ mod tests {
         delay: Duration,
     }
     impl RefreshTransport for Fake {
-        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>> {
+        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(self.delay).await;
@@ -601,7 +624,6 @@ mod tests {
         for (status, body) in [
             (500, json!({"error":"synthetic-secret"})),
             (200, json!({"access_token":"incomplete"})),
-            (400, json!({"error":"other"})),
         ] {
             let (_t, st, key, _) = setup();
             let f = fake(status, body);
@@ -617,11 +639,70 @@ mod tests {
                         true,
                     )
                     .await;
-                assert_eq!(r, RefreshState::RecoveryRequired);
+                assert_eq!(r, RefreshState::NeedsLogin);
                 assert!(!serde_json::to_string(&r).unwrap().contains("synthetic"));
             }
             assert_eq!(f.calls.load(Ordering::SeqCst), 1);
         }
+    }
+    #[tokio::test]
+    async fn a_request_that_never_left_or_was_turned_away_is_repeated_later() {
+        struct Offline;
+        impl RefreshTransport for Offline {
+            fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
+                Box::pin(async { Err(PostError::NotSent) })
+            }
+        }
+        for status in [0, 400, 429, 503, 529] {
+            let (_t, st, key, _) = setup();
+            let c = Arc::new(RefreshCoordinator::default());
+            let failing: Arc<dyn RefreshTransport> = if status == 0 { Arc::new(Offline) } else { fake(status, json!({"error":"other"})) };
+            let again = |transport, now| c.refresh(Store::new(st.root.clone()), key.clone(), transport, Arc::new(Owner(true)), now, true);
+            assert_eq!(again(failing, 100).await, RefreshState::Deferred);
+            assert_eq!(fs::read_dir(st.root.join("recovery/refresh")).unwrap().count(), 0);
+            if status != 0 {
+                let early = success();
+                assert_eq!(again(early.clone(), 101).await, RefreshState::Deferred);
+                assert_eq!(early.calls.load(Ordering::SeqCst), 0);
+            }
+            assert_eq!(again(success(), 100 + REJECTED_WAIT_S).await, RefreshState::Refreshed);
+        }
+    }
+    #[tokio::test]
+    async fn a_refresh_interrupted_before_the_request_is_repeated_after_restart() {
+        struct Stops(Store, AtomicUsize);
+        impl Ownership for Stops {
+            fn permits<'a>(&'a self, _: &'a Path, _: &'a CredentialDocument) -> BoxFuture<'a, bool> {
+                Box::pin(async move {
+                    if self.1.fetch_add(1, Ordering::SeqCst) > 0 { panic!("closed during the second check"); }
+                    true
+                })
+            }
+            fn successor_matches<'a>(&'a self, _: &'a Path, _: &'a CredentialDocument, _: &'a CredentialDocument) -> BoxFuture<'a, bool> {
+                Box::pin(async { true })
+            }
+        }
+        let (_t, st, key, _) = setup();
+        let unused = success();
+        let stops = Arc::new(Stops(Store::new(st.root.clone()), AtomicUsize::new(0)));
+        Arc::new(RefreshCoordinator::default()).refresh(Store::new(st.root.clone()), key.clone(), unused.clone(), stops.clone(), 100, true).await;
+        assert_eq!((stops.1.load(Ordering::SeqCst), unused.calls.load(Ordering::SeqCst)), (2, 0));
+        assert_eq!(fs::read_dir(stops.0.root.join("recovery/refresh")).unwrap().count(), 1);
+        let restarted = Arc::new(RefreshCoordinator::default());
+        assert_eq!(restarted.refresh(Store::new(st.root.clone()), key, success(), Arc::new(Owner(true)), 100, true).await, RefreshState::Refreshed);
+        assert_eq!(fs::read_dir(st.root.join("recovery/refresh")).unwrap().count(), 0);
+    }
+    #[tokio::test]
+    async fn a_new_sign_in_leaves_an_unanswered_request_behind() {
+        let (_t, st, key, dir) = setup();
+        let c = Arc::new(RefreshCoordinator::default());
+        let again = |transport| c.refresh(Store::new(st.root.clone()), key.clone(), transport, Arc::new(Owner(true)), 100, true);
+        assert_eq!(again(fake(500, json!({}))).await, RefreshState::NeedsLogin);
+        let mut doc = CredentialDocument::read(&dir.join(".credentials.json")).unwrap();
+        doc.value["claudeAiOauth"]["accessToken"] = "synthetic-signed-in".into();
+        doc.value["claudeAiOauth"]["refreshToken"] = "synthetic-signed-in-grant".into();
+        persist(&dir.join(".credentials.json"), &doc).unwrap();
+        assert_eq!(again(success()).await, RefreshState::Refreshed);
     }
     #[tokio::test]
     async fn revoked_grant_and_invalid_client_remain_distinct() {
@@ -748,7 +829,7 @@ mod tests {
     }
     struct Action(Box<dyn Fn() + Send + Sync>);
     impl RefreshTransport for Action {
-        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>> {
+        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
             Box::pin(async move {
                 (self.0)();
                 Ok(RefreshReply {
@@ -828,6 +909,7 @@ mod tests {
             .join(uuid::Uuid::new_v4().to_string());
         private_dir(&root).unwrap();
         fs::write(root.join("manifest.json"), b"corrupt").unwrap();
+        fs::write(root.join("predecessor"), b"corrupt").unwrap();
         fs::write(root.join("successor"), b"surviving-fixture").unwrap();
         let f = success();
         let c = Arc::new(RefreshCoordinator::default());

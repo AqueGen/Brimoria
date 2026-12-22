@@ -110,6 +110,9 @@ export const en2 = {
   "error.claudeBusy": "The Claude profile or account operation is busy. Try again shortly.",
   "error.claudeSessionBusy": "Close any running Claude Code sessions and try this action again.",
   "error.claudeIdentity": "Claude ownership is unconfirmed. Sign in and retry.",
+  "error.claudeNeedsLogin": "The sign-in for the selected Claude account no longer works. Sign in again.",
+  "error.claudeRateLimited": "Too many requests to Claude. Try again in a few minutes.",
+  "error.claudeUnreachable": "Claude is not responding. Check the connection and try again.",
   "error.recovery": "Recovery could not finish. The backup is retained; check ownership and retry.",
   "error.alias": "Alias could not be saved. Use a unique name of up to 128 bytes.",
 } as const;
@@ -227,6 +230,9 @@ export const uk2: Extra = {
   "error.claudeBusy": "Профіль Claude зайнятий або триває операція з акаунтом. Спробуйте ще раз за мить.",
   "error.claudeSessionBusy": "Закрийте запущені сеанси Claude Code і повторіть цю дію.",
   "error.claudeIdentity": "Власника Claude не підтверджено. Увійдіть і повторіть.",
+  "error.claudeNeedsLogin": "Вхід у вибраний акаунт Claude більше не діє. Увійдіть знову.",
+  "error.claudeRateLimited": "Забагато запитів до Claude. Спробуйте за кілька хвилин.",
+  "error.claudeUnreachable": "Claude не відповідає. Перевірте з’єднання і спробуйте ще раз.",
   "error.recovery": "Не вдалося відновити. Копію збережено; перевірте власника й повторіть.",
   "error.alias": "Не вдалося зберегти псевдонім. Вкажіть унікальне ім’я до 128 байтів.",
 };
@@ -342,6 +348,9 @@ export const ru2: Extra = {
   "error.claudeBusy": "Профиль Claude занят или выполняется операция с аккаунтом. Повторите попытку чуть позже.",
   "error.claudeSessionBusy": "Закройте запущенные сеансы Claude Code и повторите это действие.",
   "error.claudeIdentity": "Владелец Claude не подтверждён. Войдите и повторите.",
+  "error.claudeNeedsLogin": "Вход в выбранный аккаунт Claude больше не действует. Войдите снова.",
+  "error.claudeRateLimited": "Слишком много запросов к Claude. Попробуйте через несколько минут.",
+  "error.claudeUnreachable": "Claude не отвечает. Проверьте соединение и попробуйте ещё раз.",
   "error.recovery": "Не удалось восстановить. Копия сохранена; проверьте владельца и повторите.",
   "error.alias": "Не удалось сохранить псевдоним. Укажите уникальное имя до 128 байтов.",
 };

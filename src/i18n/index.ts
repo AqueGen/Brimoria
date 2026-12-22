@@ -60,7 +60,8 @@ export function tn(key: Key, count: number, vars?: Vars): string {
 }
 
 const NO_SAVED = "no saved Codex login for ";
-export const SWITCH_BLOCKED = "claude.backupPending";
+export const CLAUDE_RECOVERY = "claude.recoveryRequired";
+export const CLAUDE_NEEDS_LOGIN = "claude.needsLogin";
 
 export function errorMessage(raw: string): string {
   const action = (["action.busy", "action.superseded", "action.unsafeSession", "action.recoveryRequired", "action.verificationFailed", "action.unavailable"] as const)
@@ -71,7 +72,10 @@ export function errorMessage(raw: string): string {
   if (raw.startsWith("Claude session")) return t("error.claudeSessionBusy");
   if (raw.startsWith("Claude account operation is busy") || raw.includes("operation busy")) return t("error.claudeBusy");
   if (raw.startsWith("Claude identity") || raw.startsWith("Claude ownership")) return t("error.claudeIdentity");
-  if (raw === SWITCH_BLOCKED) return t("error.switchBlocked");
+  if (raw === CLAUDE_RECOVERY) return t("error.switchBlocked");
+  if (raw === CLAUDE_NEEDS_LOGIN) return t("error.claudeNeedsLogin");
+  if (raw === "claude.rateLimited") return t("error.claudeRateLimited");
+  if (raw === "claude.unreachable") return t("error.claudeUnreachable");
   if (raw.toLowerCase().includes("recovery")) return t("error.recovery");
   if (raw === "needs login") return t("error.needsLogin");
   if (raw === "codex not found") return t("error.codexMissing");

@@ -278,12 +278,17 @@ pub(crate) fn check_recovery(root: &Path, codex: &Path) -> Result<(), Issue> {
             if !meta.is_dir() {
                 return Err(Issue::RecoveryRequired);
             }
-            if fs::read_dir(path)
-                .map_err(|_| Issue::Unavailable)?
-                .next()
-                .is_some()
-            {
-                return Err(Issue::RecoveryRequired);
+            for entry in fs::read_dir(path).map_err(|_| Issue::Unavailable)? {
+                let entry = entry.map_err(|_| Issue::Unavailable)?;
+                let manifest = crate::claude::credentials::read_object(&entry.path().join("manifest.json")).unwrap_or_default();
+                let finished = manifest["version"] == 1 && match group {
+                    "switch" => matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")),
+                    "refresh" => manifest["state"] == "invalid_grant",
+                    _ => false,
+                };
+                if !finished {
+                    return Err(Issue::RecoveryRequired);
+                }
             }
         }
     }

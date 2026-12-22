@@ -203,8 +203,8 @@ impl Store {
             if !dir.join(".credentials.json").try_exists()? || !dir.join("metadata.json").try_exists()? { continue; }
             let meta = crate::account_metadata::load(&dir)?;
             let Some(ref identity) = meta.claude_identity else { continue };
-            let auth = CredentialDocument::read(&dir.join(".credentials.json"))?;
-            if auth.reflected_secret(&serde_json::to_value(&meta).map_err(|_| io::Error::other("Claude metadata unavailable"))?) {return Err(io::Error::other("Claude metadata rejected"));}
+            if let Ok(auth) = CredentialDocument::read(&dir.join(".credentials.json"))
+                && auth.reflected_secret(&serde_json::to_value(&meta).map_err(|_| io::Error::other("Claude metadata unavailable"))?) {return Err(io::Error::other("Claude metadata rejected"));}
             let config = read_object(&dir.join("oauth-account.json"))?;
             if config["accountUuid"].as_str() != Some(identity.account_uuid.as_str()) || config["organizationUuid"].as_str() != Some(identity.organization_uuid.as_str()) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData,"Claude slot identity mismatch"));

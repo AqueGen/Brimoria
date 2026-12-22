@@ -195,7 +195,11 @@ impl ClaudePoller {
         let proven_live = self.live_owner.as_ref().filter(|(before, owner)| {
             live.as_ref().is_ok_and(|auth| before.same_as(auth)
                 && auth.identity(&self.accounts.live.global_config).is_ok_and(|id| id.same_owner(owner)))
-        }).map(|(_, id)| id.clone());
+        }).map(|(_, id)| id.clone()).or_else(|| {
+            let auth = live.as_ref().ok()?;
+            let owner = auth.identity(&self.accounts.live.global_config).ok()?;
+            self.accounts.vouched(auth, &owner, now).then_some(owner)
+        });
         let live_profile = if proven_live.is_none()
             && let Ok(auth) = &live
             && !self.profile_retry.iter().any(|(previous, deadline)| previous.same_as(auth) && now < *deadline)
@@ -208,6 +212,9 @@ impl ClaudePoller {
         let identity = proven_live.or_else(|| live_profile.as_ref().and_then(|r|r.value.clone()).filter(|remote| {
             live.as_ref().is_ok_and(|auth| auth.identity(&self.accounts.live.global_config).is_ok_and(|local|local.same_owner(remote)) && CredentialDocument::read(&self.accounts.live.credentials).is_ok_and(|current|current.same_as(auth)))
         }));
+        if let (Some(owner), Some(_), Ok(auth)) = (&identity, &live_profile, &live) {
+            self.accounts.remember_live(auth, owner).await;
+        }
         let attributable = identity.clone().or_else(|| {
             if live_profile.as_ref().is_some_and(|p| p.value.is_some()) {
                 return None;
@@ -239,7 +246,13 @@ impl ClaudePoller {
             if active && candidates.iter().any(|c: &Candidate| c.active) {
                 continue;
             }
-            let retry = self.cache.get(&a.key).map_or(0, |c| c.retry_at);
+            let replaced = !active && self.cache.get(&a.key).is_some_and(|c| {
+                CredentialDocument::read(&a.dir.join(".credentials.json")).is_ok_and(|s| s.bearer() != c.auth.bearer())
+            });
+            if replaced {
+                self.profile_waits.remove(&a.key);
+            }
+            let retry = self.cache.get(&a.key).filter(|_| !replaced).map_or(0, |c| c.retry_at);
             if !active
                 && !a.disabled
                 && (attributable.is_some() || matches!(live, Err(CredentialError::Absent)))
@@ -340,6 +353,13 @@ impl ClaudePoller {
             if old.is_some_and(|c| c.retry_at > now) {
                 return None;
             }
+            if candidate.identity.as_ref().is_some_and(|owner| accounts.vouched(&auth, owner, now)) {
+                return None;
+            }
+            let refused = old.is_some_and(|c| c.health == Health::NeedsLogin);
+            if !candidate.active && refused && auth.expired(now) {
+                return None;
+            }
             if !candidate.active && candidate.identity.is_none() {
                 return None;
             }
@@ -379,7 +399,7 @@ impl ClaudePoller {
                         auth,
                         ReadResult {
                             value: None,
-                            health: if profile.health == Health::NeedsLogin {Health::NeedsLogin} else if proof == Proof::Foreign || old.is_some_and(|c| c.health == Health::UnknownIdentity) {
+                            health: if profile.health == Health::NeedsLogin || refused && proof == Proof::Unknown {Health::NeedsLogin} else if proof == Proof::Foreign || old.is_some_and(|c| c.health == Health::UnknownIdentity) {
                                 Health::UnknownIdentity
                             } else if last.is_some() {
                                 Health::Stale
@@ -406,9 +426,12 @@ impl ClaudePoller {
                 .and_then(|c| c.request.as_ref())
                 .and_then(|r| r.last_success);
             let current = || !candidate.active || CredentialDocument::read(&candidate.path).is_ok_and(|c| c.same_as(&auth));
-            let Some(result) = reader.usage_if(&auth, now, last, &current).await else {
+            let Some(mut result) = reader.usage_if(&auth, now, last, &current).await else {
                 return None;
             };
+            if refused && result.request.outcome.is_some_and(transient) {
+                result.health = Health::NeedsLogin;
+            }
             dispatched.lock().unwrap().push((pace, candidate.identity.clone(),result.request.outcome.is_some(), result.request.outcome == Some(super::http::Failure::RateLimited), result.request.retry_at));
             if !CredentialDocument::read(&candidate.path).is_ok_and(|c| c.same_as(&auth)) {
                 return None;
@@ -575,7 +598,9 @@ impl ClaudePoller {
                 self.last_known.remove(id);
                 self.read.insert(id.clone());
             }
-            let owner_known = if candidate.active { identity.is_some() } else { cache.is_some_and(|c| c.proven) };
+            let waiting = candidate.identity.as_ref().is_some_and(|owner| CredentialDocument::read(&candidate.path)
+                .is_ok_and(|auth| self.accounts.vouched(&auth, owner, now)));
+            let owner_known = waiting || if candidate.active { identity.is_some() } else { cache.is_some_and(|c| c.proven) };
             let last_known = candidate.id.as_ref().and_then(|id| self.last_known.get(id))
                 .filter(|_| owner_known && cache.is_none_or(|c| matches!(c.health, Health::Fresh | Health::Stale | Health::Unavailable)
                     && c.request.as_ref().is_none_or(|r| r.outcome.is_none_or(transient))));
@@ -591,6 +616,8 @@ impl ClaudePoller {
                 Health::RecoveryRequired
             } else if !candidate.active && (unknown_ownership || candidate.disabled) {
                 Health::Paused
+            } else if waiting {
+                if usage.is_some() { Health::Stale } else { Health::Unavailable }
             } else if cache.is_some_and(|c| c.health == Health::NeedsLogin) {
                 Health::NeedsLogin
             } else if unknown && candidate.identity.is_none() {
@@ -780,7 +807,7 @@ impl ClaudePoller {
         }).await.map_err(|error| match error {
             AccountError::Busy => ActionError::Busy,
             AccountError::Changed | AccountError::NotFound => ActionError::Superseded,
-            AccountError::RecoveryRequired | AccountError::BackupPending => ActionError::RecoveryRequired,
+            AccountError::RecoveryRequired => ActionError::RecoveryRequired,
             _ => ActionError::VerificationFailed,
         })
     }
@@ -792,7 +819,7 @@ mod tests {
         accounts::tests::{SessionFixture, setup},
         credentials::read_object,
         http::{Failure, Operation, Reply, Source},
-        refresh::RefreshReply,
+        refresh::{PostError, RefreshReply},
     };
     use super::*;
     use std::{
@@ -846,10 +873,10 @@ mod tests {
     }
     struct Refresh(AtomicUsize);
     impl RefreshTransport for Refresh {
-        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>> {
+        fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
             Box::pin(async move {
                 self.0.fetch_add(1, Ordering::SeqCst);
-                Err(())
+                Err(PostError::Unknown)
             })
         }
     }
@@ -916,6 +943,7 @@ mod tests {
                 "recovery" => {
                     let pending = accounts.store.root.join("recovery/refresh/pending");
                     std::fs::create_dir_all(&pending).unwrap();
+                    crate::store::copy_atomic(&target.dir.join(".credentials.json"), &pending.join("predecessor")).unwrap();
                     std::fs::write(pending.join("manifest.json"), r#"{"state":"pending"}"#).unwrap();
                 }
                 _ => (),
@@ -976,9 +1004,148 @@ mod tests {
             crate::store::write_atomic(&dir.join("manifest.json"),&serde_json::to_vec(&serde_json::json!({"version":1,"account_id":id,"state":state})).unwrap()).unwrap();
             let mut p=ClaudePoller::new(accounts,Arc::new(Reader{seen:Mutex::new(vec![]),change:None}),Arc::new(Refresh(AtomicUsize::new(0))));
             let (s,_)=p.poll_once(100).await.unwrap();let a=s.accounts.iter().find(|a|a.key==target.key).unwrap();
-            assert_eq!(a.provider.as_ref().unwrap().health,if state=="invalid_grant" {Health::NeedsLogin} else {Health::Unavailable});
-            assert!(a.error.is_some());
+            assert_eq!(a.provider.as_ref().unwrap().health,if state=="invalid_grant" {Health::NeedsLogin} else {Health::Fresh});
+            assert_eq!(dir.exists(),state=="invalid_grant","a rejected client says nothing about the grant");
         }
+    }
+    struct Replies { statuses: Mutex<Vec<u16>>, calls: AtomicUsize }
+    impl Transport for Arc<Replies> {
+        fn get<'a>(&'a self, _: Operation, _: &'a str) -> BoxFuture<'a, Result<Reply, Failure>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Reply { status: self.statuses.lock().unwrap().remove(0), retry_after: None, body: b"{}".to_vec() })
+            })
+        }
+    }
+    fn refused(root: &std::path::Path, statuses: Vec<u16>) -> (ClaudePoller, crate::store::StoredAccount, Arc<Replies>) {
+        let (mut accounts, target) = setup(root, usize::MAX);
+        std::fs::remove_file(&accounts.live.credentials).unwrap();
+        let replies = Arc::new(Replies { statuses: Mutex::new(statuses), calls: AtomicUsize::new(0) });
+        let fixture = Arc::get_mut(&mut accounts).unwrap();
+        fixture.probe = Arc::new(ClaudeClient::with_transport(replies.clone()));
+        fixture.sessions = Arc::new(SessionFixture(super::super::sessions::SessionState::Owned));
+        (ClaudePoller::new(accounts, Arc::new(Reader { seen: Mutex::new(vec![]), change: None }), Arc::new(Refresh(AtomicUsize::new(0)))), target, replies)
+    }
+    #[tokio::test]
+    async fn a_429_after_a_401_keeps_asking_for_sign_in() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, _) = refused(t.path(), vec![401, 429]);
+        fresh(&target.dir.join(".credentials.json"));
+        p.poll_once(100).await.unwrap();
+        let (s, _) = p.poll_once(200).await.unwrap();
+        let provider = s.accounts[0].provider.as_ref().unwrap();
+        assert_eq!(provider.request.as_ref().unwrap().status, Some(429));
+        assert_eq!(provider.health, Health::NeedsLogin);
+        assert_eq!(s.accounts[0].error.as_deref(), Some("needs login"));
+    }
+    #[tokio::test]
+    async fn a_usage_429_after_a_usage_401_keeps_asking_for_sign_in() {
+        struct Usages(Mutex<Vec<u16>>);
+        impl UsageReader for Usages {
+            fn usage<'a>(&'a self, auth: &'a CredentialDocument, now: i64, last: Option<i64>) -> BoxFuture<'a, ReadResult<Usage>> {
+                Box::pin(async move {
+                    let status = self.0.lock().unwrap().remove(0);
+                    let client = ClaudeClient::with_transport(Arc::new(Replies { statuses: Mutex::new(vec![status]), calls: AtomicUsize::new(0) }));
+                    client.usage(auth, now, last).await
+                })
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let (mut accounts, target) = setup(t.path(), usize::MAX);
+        Arc::get_mut(&mut accounts).unwrap().sessions = Arc::new(SessionFixture(super::super::sessions::SessionState::Owned));
+        std::fs::remove_file(&accounts.live.credentials).unwrap();
+        fresh(&target.dir.join(".credentials.json"));
+        let mut p = ClaudePoller::new(accounts, Arc::new(Usages(Mutex::new(vec![401, 429]))), Arc::new(Refresh(AtomicUsize::new(0))));
+        p.poll_once(100).await.unwrap();
+        let (s, _) = p.poll_once(100 + INACTIVE_READ_S).await.unwrap();
+        let provider = s.accounts[0].provider.as_ref().unwrap();
+        assert_eq!(provider.request.as_ref().unwrap().status, Some(429));
+        assert_eq!(provider.health, Health::NeedsLogin);
+    }
+    #[tokio::test]
+    async fn a_new_sign_in_is_read_during_the_old_tokens_wait() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, replies) = refused(t.path(), vec![429, 401]);
+        let path = target.dir.join(".credentials.json");
+        fresh(&path);
+        p.poll_once(100).await.unwrap();
+        p.poll_once(110).await.unwrap();
+        assert_eq!(replies.calls.load(Ordering::SeqCst), 1);
+        let mut signed_in = read_object(&path).unwrap();
+        signed_in["claudeAiOauth"]["accessToken"] = "synthetic-new".into();
+        signed_in["claudeAiOauth"]["refreshToken"] = "synthetic-new-grant".into();
+        crate::store::write_atomic(&path, &serde_json::to_vec(&signed_in).unwrap()).unwrap();
+        p.poll_once(120).await.unwrap();
+        assert_eq!(replies.calls.load(Ordering::SeqCst), 2);
+    }
+    #[tokio::test]
+    async fn a_renewed_access_token_is_read_during_the_old_tokens_wait() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, replies) = refused(t.path(), vec![429, 401]);
+        let path = target.dir.join(".credentials.json");
+        fresh(&path);
+        p.poll_once(100).await.unwrap();
+        let mut renewed = read_object(&path).unwrap();
+        renewed["claudeAiOauth"]["accessToken"] = "synthetic-renewed".into();
+        crate::store::write_atomic(&path, &serde_json::to_vec(&renewed).unwrap()).unwrap();
+        p.poll_once(120).await.unwrap();
+        assert_eq!(replies.calls.load(Ordering::SeqCst), 2);
+    }
+    #[tokio::test]
+    async fn a_live_login_renewed_by_claude_code_can_be_left_after_it_expires() {
+        let t = tempfile::tempdir().unwrap();
+        let (accounts, target) = setup(t.path(), usize::MAX);
+        fresh(&target.dir.join(".credentials.json"));
+        let active = accounts.save_live(None).await.unwrap();
+        let mut renewed = read_object(&accounts.live.credentials).unwrap();
+        renewed["claudeAiOauth"]["accessToken"] = "synthetic-renewed".into();
+        renewed["claudeAiOauth"]["refreshToken"] = "synthetic-renewed-grant".into();
+        renewed["claudeAiOauth"]["expiresAt"] = 1_000.into();
+        let renewed = CredentialDocument { value: renewed };
+        crate::store::write_atomic(&accounts.live.credentials, &serde_json::to_vec(&renewed.value).unwrap()).unwrap();
+        assert!(!super::super::grant_binding::bound(&active.dir, &renewed));
+        let mut p = ClaudePoller::new(accounts.clone(), Arc::new(Reader { seen: Mutex::new(vec![]), change: None }), Arc::new(Refresh(AtomicUsize::new(0))));
+        p.poll_once(100).await.unwrap();
+        assert!(super::super::grant_binding::bound(&active.dir, &renewed));
+        assert!(CredentialDocument::read(&active.dir.join(".credentials.json")).unwrap().same_as(&renewed));
+        accounts.switch_to(target.key).await.unwrap();
+        assert!(!accounts.store.root.join("recovery/unclaimed").exists());
+    }
+    #[tokio::test]
+    async fn an_expired_bound_token_waits_for_claude_code_without_a_sign_in_request() {
+        for active in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut p, target, replies) = refused(t.path(), vec![]);
+            let path = target.dir.join(".credentials.json");
+            let mut expired = read_object(&path).unwrap();
+            expired["claudeAiOauth"]["expiresAt"] = 1_000.into();
+            crate::store::write_atomic(&path, &serde_json::to_vec(&expired).unwrap()).unwrap();
+            super::super::grant_binding::record(&target.dir, &CredentialDocument { value: expired }, Some(1)).unwrap();
+            if active {
+                let live = &p.accounts.live;
+                crate::store::copy_atomic(&path, &live.credentials).unwrap();
+                crate::store::copy_atomic(&t.path().join("target/.claude.json"), &live.global_config).unwrap();
+            }
+            let (s, _) = p.poll_once(100).await.unwrap();
+            assert_eq!(s.accounts.len(), 1);
+            assert_eq!(s.accounts[0].active, active);
+            assert_eq!(s.accounts[0].provider.as_ref().unwrap().health, Health::Unavailable);
+            assert_eq!(s.observations[0].ownership, if active { Ownership::Verified } else { Ownership::SignedOut });
+            assert_eq!(replies.calls.load(Ordering::SeqCst), 0);
+        }
+    }
+    #[tokio::test]
+    async fn an_expired_refused_token_is_not_probed_again() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut p, target, replies) = refused(t.path(), vec![401]);
+        let path = target.dir.join(".credentials.json");
+        let mut expired = read_object(&path).unwrap();
+        expired["claudeAiOauth"]["expiresAt"] = 1_000.into();
+        crate::store::write_atomic(&path, &serde_json::to_vec(&expired).unwrap()).unwrap();
+        p.poll_once(100).await.unwrap();
+        let (s, _) = p.poll_once(200).await.unwrap();
+        assert_eq!(s.accounts[0].provider.as_ref().unwrap().health, Health::NeedsLogin);
+        assert_eq!(replies.calls.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn unknown_rotated_live_owner_suspends_all_stored_profile_usage_and_refresh_reads() {
@@ -1854,13 +2021,13 @@ mod tests {
         use crate::claude::paths::ClaudePaths;
         struct Swap(AtomicUsize, ClaudePaths, ClaudePaths);
         impl RefreshTransport for Swap {
-            fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, ()>> {
+            fn post<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<RefreshReply, PostError>> {
                 Box::pin(async move {
                     if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
                         crate::store::copy_atomic(&self.2.credentials, &self.1.credentials).unwrap();
                         crate::store::copy_atomic(&self.2.global_config, &self.1.global_config).unwrap();
                     }
-                    Err(())
+                    Err(PostError::Unknown)
                 })
             }
         }

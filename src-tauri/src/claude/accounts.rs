@@ -1,11 +1,11 @@
 use super::{
     credentials::{ClaudeIdentity, CredentialDocument, CredentialError, supported_storage},
-    http::{ClaudeClient, Transport},
+    http::{ClaudeClient, Failure, Transport},
     locks::{ClaudeFileLocks, LockError},
     paths::ClaudePaths,
-    refresh::{OperationLease, Ownership, RefreshCoordinator},
+    refresh::{OperationLease, Ownership, RefreshCoordinator, RefreshState},
     sessions::{SessionState, Sessions},
-    transaction::Transaction,
+    transaction::{Live, Transaction, TransactionError},
 };
 use crate::{
     account_metadata,
@@ -26,7 +26,9 @@ pub(crate) enum AccountError {
     PreservationFailed,
     VerificationFailed,
     RecoveryRequired,
-    BackupPending,
+    NeedsLogin,
+    RateLimited,
+    Unreachable,
     Store,
     AlreadySaved,
 }
@@ -43,8 +45,10 @@ impl std::fmt::Display for AccountError {
             Self::VerificationFailed => {
                 "Claude activation could not be verified; previous login restored"
             }
-            Self::RecoveryRequired => "Claude recovery is required before retrying",
-            Self::BackupPending => "claude.backupPending",
+            Self::RecoveryRequired => "claude.recoveryRequired",
+            Self::NeedsLogin => "claude.needsLogin",
+            Self::RateLimited => "claude.rateLimited",
+            Self::Unreachable => "claude.unreachable",
             Self::Store => "Claude account store unavailable",
             Self::AlreadySaved => "order.alreadySaved",
         })
@@ -70,10 +74,14 @@ impl<T: Transport> IdentityProbe for ClaudeClient<T> {
         auth: &'a CredentialDocument,
     ) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
         Box::pin(async move {
-            self.profile(auth, super::now())
-                .await
-                .value
-                .ok_or(AccountError::UnknownIdentity)
+            let result = self.profile(auth, super::now()).await;
+            result.value.ok_or(match result.request.outcome {
+                Some(Failure::Unauthorized) => AccountError::NeedsLogin,
+                Some(Failure::RateLimited) => AccountError::RateLimited,
+                Some(Failure::Tls) => AccountError::Unreachable,
+                Some(failure) if super::poller::transient(failure) => AccountError::Unreachable,
+                _ => AccountError::UnknownIdentity,
+            })
         })
     }
 }
@@ -98,21 +106,18 @@ impl ClaudeAccounts {
             let (group,dir)=crate::recovery::resolve(&this.store,&id).map_err(|_|AccountError::RecoveryRequired)?;
             if group != "switch" {return Err(AccountError::RecoveryRequired);}
             let tx=Transaction::open(&this.live,&dir).map_err(|_|AccountError::RecoveryRequired)?;
-            this.clear(None)?;
             let mut target = None;
             if let Ok(old)=CredentialDocument::read(&dir.join("old-credentials")) {
                 let local=old.identity(&dir.join("old-config")).map_err(|_|AccountError::UnknownIdentity)?;
-                let actual=this.probe.identity(&old).await?;
+                let actual=this.prove(&old, &local).await?;
                 if !actual.same_owner(&local) {return Err(AccountError::UnknownIdentity);}
                 let slot=this.store.claude_accounts().map_err(|_|AccountError::Store)?.into_iter().find(|a| {
                     account_metadata::load(&a.dir).is_ok_and(|m|m.claude_identity.is_some_and(|id|id.same_owner(&actual)))
                         && CredentialDocument::read(&a.dir.join(".credentials.json")).is_ok_and(|a|a.same_as(&old))
                 }).ok_or(AccountError::Changed)?;
-                this.clear(Some(&slot.dir))?;
                 super::grant_binding::invalidate(&slot.dir, &old).map_err(|_|AccountError::Store)?;
                 target = account_metadata::load(&slot.dir).ok().map(|metadata| metadata.id);
             }
-            this.clear(None)?;
             if let Some(history) = &history {
                 let source = CredentialDocument::read(&dir.join("new-credentials")).ok()
                     .and_then(|auth| auth.identity(&dir.join("new-config")).ok())
@@ -148,79 +153,23 @@ impl ClaudeAccounts {
                 let predecessor = CredentialDocument::read(&dir.join("predecessor")).map_err(|_| AccountError::RecoveryRequired)?;
                 if !current.same_as(&predecessor) && !current.same_as(&candidate) {return Err(AccountError::Changed);}
                 origin = Some(predecessor);
-            } else if !current.same_as(&candidate) {return Err(AccountError::Changed);}
-            if !this.adoption_permits(&slot.dir, &current, &candidate).await {return Err(AccountError::SessionBusy);}
-            let published = origin.is_some() && current.same_as(&candidate);
-            if !published && !this.successor_matches(&slot.dir, &candidate).await {return Err(AccountError::UnknownIdentity);}
-            if !CredentialDocument::read(&candidate_path).is_ok_and(|a| a.same_as(&candidate)) || !this.adoption_permits(&slot.dir, &current, &candidate).await {return Err(AccountError::Changed);}
+            }
+            let verified = match &origin {
+                Some(_) if current.same_as(&candidate) => true,
+                Some(predecessor) => this.successor_matches(&slot.dir, predecessor, &candidate).await,
+                None => {
+                    let owner = account_metadata::load(&slot.dir).ok().and_then(|m| m.claude_identity).ok_or(AccountError::Store)?;
+                    this.probe.identity(&candidate).await?.same_owner(&owner)
+                }
+            };
+            if !verified {return Err(AccountError::UnknownIdentity);}
+            if !CredentialDocument::read(&candidate_path).is_ok_and(|a| a.same_as(&candidate)) {return Err(AccountError::Changed);}
             this.coordinator.publish(&slot.dir, &current, &candidate, origin.as_ref().unwrap_or(&current)).map_err(|_| AccountError::RecoveryRequired)?;
             if !CredentialDocument::read(&slot.dir.join(".credentials.json")).is_ok_and(|a| a.same_as(&candidate)) {return Err(AccountError::RecoveryRequired);}
             crate::recovery::discard(&this.store, &id, true).map_err(|_| AccountError::RecoveryRequired)?;
             this.coordinator.forget_backup(&dir).await;
             Ok(())
         }).await.map_err(|_| AccountError::RecoveryRequired)?
-    }
-    pub(crate) fn pending_activation(&self) -> Result<(), AccountError> {
-        match std::fs::read_dir(self.store.root.join("recovery/refresh")) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|_| AccountError::RecoveryRequired)?;
-                    let manifest =
-                        super::credentials::read_object(&entry.path().join("manifest.json"))
-                            .map_err(|_| AccountError::RecoveryRequired)?;
-                    if !matches!(
-                        manifest["state"].as_str(),
-                        Some("invalid_grant" | "invalid_client")
-                    ) {
-                        let complete = manifest["version"] == 1
-                            && manifest["state"] == "pending"
-                            && entry.path().join("successor").is_file();
-                        return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(AccountError::RecoveryRequired),
-        }
-        let unclaimed = self.store.root.join("recovery/unclaimed");
-        match std::fs::read_dir(&unclaimed) {
-            Ok(mut entries) => {
-                if let Some(entry) = entries.next() {
-                    let complete = entry.is_ok_and(|e| super::credentials::CredentialDocument::read(&e.path().join("credentials")).is_ok());
-                    return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(AccountError::RecoveryRequired),
-        }
-        match std::fs::read_dir(self.store.root.join("recovery/switch")) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|_| AccountError::RecoveryRequired)?;
-                    let manifest =
-                        super::credentials::read_object(&entry.path().join("manifest.json"))
-                            .map_err(|_| AccountError::RecoveryRequired)?;
-                    if !matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack")) {
-                        let complete = manifest["version"] == 1 && manifest["phase"].is_string();
-                        return Err(if complete { AccountError::BackupPending } else { AccountError::RecoveryRequired });
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(AccountError::RecoveryRequired),
-        }
-        Ok(())
-    }
-    fn clear(&self, slot: Option<&Path>) -> Result<(), AccountError> {
-        let mut homes = vec![self.live.config_home.as_path()];
-        if let Some(p) = slot {
-            homes.push(p);
-        }
-        if self.sessions.state(&homes) == SessionState::Clear {
-            Ok(())
-        } else {
-            Err(AccountError::SessionBusy)
-        }
     }
     fn clear_for_refresh(&self, slot: &Path, auth: &CredentialDocument) -> Result<(), AccountError> {
         let live = self.live.config_home.as_path();
@@ -270,7 +219,7 @@ impl ClaudeAccounts {
         auth: CredentialDocument,
         local: ClaudeIdentity,
     ) -> Result<(CredentialDocument, ClaudeIdentity), AccountError> {
-        let remote = self.probe.identity(&auth).await;
+        let remote = self.prove(&auth, &local).await;
         if !CredentialDocument::read(&paths.credentials).is_ok_and(|current| current.same_as(&auth))
             || !auth
                 .identity(&paths.global_config)
@@ -284,34 +233,104 @@ impl ClaudeAccounts {
         }
         Ok((auth, remote))
     }
-    fn unclaimed(&self) -> Result<(), AccountError> {
-        let locks = super::locks::ClaudeFileLocks::acquire(
-            &self.live,
-            std::time::Duration::from_millis(250),
-        )
-        .map_err(|_| AccountError::PreservationFailed)?;
-        let dir = self
-            .store
-            .root
-            .join("recovery")
-            .join("unclaimed")
-            .join(uuid::Uuid::new_v4().to_string());
-        super::private_fs::private_dir(&dir).map_err(|_| AccountError::PreservationFailed)?;
-        copy_atomic(&self.live.credentials, &dir.join("credentials"))
-            .map_err(|_| AccountError::PreservationFailed)?;
-        if self.live.global_config.exists() {
-            copy_atomic(&self.live.global_config, &dir.join("config"))
+    async fn prove(&self, auth: &CredentialDocument, owner: &ClaudeIdentity) -> Result<ClaudeIdentity, AccountError> {
+        if self.vouched(auth, owner, crate::poller::unix_now()) {
+            return Ok(owner.clone());
+        }
+        match self.probe.identity(auth).await {
+            Err(AccountError::RateLimited | AccountError::Unreachable) if self.bound_to(auth, owner) => Ok(owner.clone()),
+            other => other,
+        }
+    }
+    /// An expired token cannot answer a profile request. Its owner still counts as proven when the same grant was verified for the saved slot.
+    pub(super) fn vouched(&self, auth: &CredentialDocument, owner: &ClaudeIdentity, now: i64) -> bool {
+        auth.expired(now) && self.bound_to(auth, owner)
+    }
+    fn bound_to(&self, auth: &CredentialDocument, owner: &ClaudeIdentity) -> bool {
+        auth.refresh_grant().is_some()
+            && self.owner_slot(owner).is_some_and(|slot| super::grant_binding::bound(&slot.dir, auth) && !self.grant_refused(&slot.dir, auth))
+    }
+    fn owner_slot(&self, owner: &ClaudeIdentity) -> Option<StoredAccount> {
+        self.store.claude_accounts().ok()?.into_iter()
+            .find(|slot| account_metadata::load(&slot.dir).is_ok_and(|m| m.claude_identity.is_some_and(|id| id.same_owner(owner))))
+    }
+    fn grant_refused(&self, slot: &Path, auth: &CredentialDocument) -> bool {
+        if super::refresh::marked_refused(slot, auth) {
+            return true;
+        }
+        let entries = match std::fs::read_dir(self.store.root.join("recovery/refresh")) {
+            Ok(entries) => entries,
+            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+        };
+        entries.into_iter().any(|entry| {
+            let Ok(dir) = entry.map(|e| e.path()) else { return true };
+            let manifest = super::credentials::read_object(&dir.join("manifest.json"));
+            if matches!(&manifest, Err(CredentialError::Absent)) {
+                return false;
+            }
+            match CredentialDocument::read(&dir.join("predecessor")) {
+                Ok(sent) => sent.same_lineage(auth)
+                    && !manifest.is_ok_and(|m| m["state"] == "invalid_client"),
+                Err(CredentialError::Absent) => false,
+                Err(_) => {
+                    let named = manifest.ok().and_then(|m| m["account_id"].as_str()?.parse::<uuid::Uuid>().ok());
+                    named.is_none_or(|id| account_metadata::load(slot).map_or(true, |own| own.id == id))
+                }
+            }
+        })
+    }
+    fn saved_is_newer(&self, slot: &Path, live: &CredentialDocument) -> bool {
+        CredentialDocument::read(&slot.join(".credentials.json"))
+            .is_ok_and(|saved| !saved.same_lineage(live) && saved.outlives(live) && !self.grant_refused(slot, &saved))
+    }
+    pub(super) async fn remember_live(&self, auth: &CredentialDocument, owner: &ClaudeIdentity) {
+        let Some(slot) = self.owner_slot(owner) else { return };
+        if super::grant_binding::bound(&slot.dir, auth) || self.saved_is_newer(&slot.dir, auth) {
+            return;
+        }
+        let _gate = self.coordinator.gate.lock().await;
+        if self.coordinator.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let Ok(_lease) = OperationLease::acquire(&self.store) else { return };
+        let _revision = super::refresh::RevisionGuard::new(&self.coordinator);
+        let Ok(_store_lease) = self.store.mutation() else { return };
+        let Ok(locks) = ClaudeFileLocks::acquire(&self.live, Duration::from_millis(250)) else { return };
+        if self.saved_is_newer(&slot.dir, auth) {
+            return;
+        }
+        if self.store.capture_claude_locked(&self.live, None, Some((auth, owner)), &locks).is_ok() {
+            let _ = super::grant_binding::record(&slot.dir, auth, None);
+        }
+    }
+    fn preserve_live(&self) -> Result<(), AccountError> {
+        let live = CredentialDocument::read(&self.live.credentials);
+        if matches!(live, Err(CredentialError::Absent)) {
+            return Ok(());
+        }
+        let root = self.store.root.join("recovery").join("unclaimed");
+        let kept = live.as_ref().is_ok_and(|live| {
+            let copies = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path().join("credentials"));
+            let slots = self.store.claude_accounts().unwrap_or_default().into_iter().map(|slot| slot.dir.join(".credentials.json"));
+            copies.chain(slots).any(|path| CredentialDocument::read(&path).is_ok_and(|copy| copy.same_lineage(live)))
+        });
+        if !kept {
+            let dir = root.join(uuid::Uuid::new_v4().to_string());
+            super::private_fs::private_dir(&dir).map_err(|_| AccountError::PreservationFailed)?;
+            copy_atomic(&self.live.credentials, &dir.join("credentials"))
                 .map_err(|_| AccountError::PreservationFailed)?;
+            if self.live.global_config.exists() {
+                copy_atomic(&self.live.global_config, &dir.join("config"))
+                    .map_err(|_| AccountError::PreservationFailed)?;
+            }
         }
-        if !locks.healthy() {
-            return Err(AccountError::PreservationFailed);
+        if matches!(live, Err(CredentialError::Corrupt)) {
+            std::fs::remove_file(&self.live.credentials).map_err(|_| AccountError::PreservationFailed)?;
         }
-        Err(AccountError::BackupPending)
+        Ok(())
     }
     async fn save_inner(&self, alias: Option<&str>, new_only: bool) -> Result<StoredAccount, AccountError> {
-        self.clear(None)?;
         let (auth, identity) = self.verified(&self.live).await?;
-        self.clear(None)?;
         match self.store.enroll_claude(&self.live, alias, Some((&auth, &identity)), new_only) {
             Ok(saved) => super::grant_binding::record(&saved.dir, &auth, None)
                 .map(|()| saved)
@@ -418,7 +437,6 @@ impl ClaudeAccounts {
                 return Err(AccountError::Changed);
             }
             let _revision = super::refresh::RevisionGuard::new(&this.coordinator);
-            this.pending_activation()?;
             let target = this.find(&key)?;
             if target.disabled {
                 return Err(AccountError::Changed);
@@ -428,22 +446,21 @@ impl ClaudeAccounts {
                 credentials: target.dir.join(".credentials.json"),
                 global_config: target.dir.join("oauth-account.json"),
             };
-            let target_auth = CredentialDocument::read(&target_paths.credentials)
-                .map_err(|_| AccountError::UnknownIdentity)?;
-            match CredentialDocument::read(&target.dir.join(".refresh-refused")) {
-                Ok(refused) if target_auth.same_lineage(&refused) => return Err(AccountError::RecoveryRequired),
-                Ok(_) | Err(CredentialError::Absent) => (),
-                Err(_) => return Err(AccountError::RecoveryRequired),
-            }
             let metadata = account_metadata::load(&target.dir).map_err(|_| AccountError::Store)?;
             let expected = metadata.claude_identity.ok_or(AccountError::UnknownIdentity)?;
-            if !this
-                .probe
-                .identity(&target_auth)
-                .await?
-                .same_owner(&expected)
-            {
+            let read_target = || CredentialDocument::read(&target_paths.credentials).map_err(|_| AccountError::NeedsLogin);
+            let mut target_auth = read_target()?;
+            match this.coordinator.settle(&this.store, &target.dir, metadata.id, &target_auth, &*this).await {
+                Some(RefreshState::NeedsLogin) => return Err(AccountError::NeedsLogin),
+                Some(RefreshState::RecoveryRequired) => return Err(AccountError::RecoveryRequired),
+                Some(_) => target_auth = read_target()?,
+                None => (),
+            }
+            if !this.prove(&target_auth, &expected).await?.same_owner(&expected) {
                 return Err(AccountError::UnknownIdentity);
+            }
+            if !super::grant_binding::bound(&target.dir, &target_auth) {
+                let _ = super::grant_binding::record(&target.dir, &target_auth, None);
             }
             let root = this.store.root.join("recovery").join("switch");
             super::private_fs::private_dir(&root).map_err(|_| AccountError::Store)?;
@@ -477,6 +494,7 @@ impl ClaudeAccounts {
                     }
                     Err(error) => Err(error),
                 };
+                let mut unverified = false;
                 let before = match verification {
                     Ok(pair) => Some(pair),
                     Err(AccountError::Changed) if expected_revision.is_none() && retries > 0 => {
@@ -491,7 +509,11 @@ impl ClaudeAccounts {
                         None
                     }
                     Err(_) if expected_revision.is_some() => return Err(AccountError::UnknownIdentity),
-                    Err(_) => return this.unclaimed().map(|_| false),
+                    Err(error @ (AccountError::RateLimited | AccountError::Unreachable)) => return Err(error),
+                    Err(_) => {
+                        unverified = true;
+                        None
+                    }
                 };
                 check(&target, before.as_ref())?;
 
@@ -509,6 +531,7 @@ impl ClaudeAccounts {
                             continue;
                         }
                     }
+                    (None, _) if unverified => this.preserve_live()?,
                     (None, Err(CredentialError::Absent)) => (),
                     _ => return Err(AccountError::Changed),
                 }
@@ -516,25 +539,41 @@ impl ClaudeAccounts {
                 let source = history.as_ref().and_then(|_| before.as_ref())
                     .and_then(|(_, owner)| this.saved_owner_id(owner));
                 if let Some((auth, owner)) = &before {
-                    if owner.same_owner(&expected) {
+                    let now = crate::poller::unix_now();
+                    if !owner.same_owner(&expected) && this.owner_slot(owner).is_some_and(|slot| this.saved_is_newer(&slot.dir, auth)) {
+                        released = None;
+                    } else if !owner.same_owner(&expected) {
+                        let slot = this.store.capture_claude_locked(&this.live, None, Some((auth, owner)), &locks)
+                            .map_err(|_| AccountError::PreservationFailed)?;
+                        released = Some((slot.dir, CredentialDocument { value: auth.value.clone() }));
+                    } else if !auth.expired(now) || target_auth.expired(now) {
                         return Ok(false);
                     }
-                    let slot = this.store.capture_claude_locked(&this.live, None, Some((auth, owner)), &locks)
-                        .map_err(|_| AccountError::PreservationFailed)?;
-                    released = Some((slot.dir, CredentialDocument { value: auth.value.clone() }));
                 }
 
-                let mut tx = Transaction::prepare_switch(
+                let prepared = Transaction::prepare_switch(
                     &this.live,
                     &target_paths,
                     &root,
                     super::transaction::Expected {
-                        live: before.as_ref().map(|(auth, id)| (auth, id)),
+                        live: match &before {
+                            Some((auth, owner)) => Live::Verified(auth, owner),
+                            None if unverified => Live::Preserved,
+                            None => Live::SignedOut,
+                        },
                         target: (&target_auth, &expected),
                     },
                     &locks,
-                )
-                .map_err(|_| AccountError::RecoveryRequired)?;
+                );
+                let mut tx = match prepared {
+                    Ok(tx) => tx,
+                    Err(TransactionError::Changed) if expected_revision.is_none() && retries > 0 => {
+                        retries -= 1;
+                        continue;
+                    }
+                    Err(TransactionError::Changed) => return Err(AccountError::Changed),
+                    Err(_) => return Err(AccountError::Store),
+                };
                 if let Err(error) = check(&target, before.as_ref()) {
                     tx.rollback_locked(&locks).map_err(|_| AccountError::RecoveryRequired)?;
                     return Err(error);
@@ -566,6 +605,7 @@ impl ClaudeAccounts {
                 return Err(AccountError::VerificationFailed);
             }
             if let Some(history) = &history { history.committed(); }
+            Transaction::retire_interrupted(&root, &transaction_dir);
             if let Some((slot, auth)) = released {
                 let _ = super::grant_binding::record(&slot, &auth, Some(super::grant_binding::now_ms()));
             }
@@ -575,11 +615,14 @@ impl ClaudeAccounts {
         .map_err(|_| AccountError::RecoveryRequired)?
     }
 
+    pub(crate) async fn renew_live(self: &Arc<Self>, key: &str) {
+        let active = Self::local_login(&self.live).ok().and_then(|(_, owner)| self.owner_slot(&owner));
+        if active.is_some_and(|slot| slot.key == key) {
+            let _ = self.switch_recorded(key.to_owned(), None, None, |_, _| Ok(())).await;
+        }
+    }
     fn saved_owner_id(&self, owner: &ClaudeIdentity) -> Option<uuid::Uuid> {
-        self.store.claude_accounts().ok()?.into_iter().find_map(|slot| {
-            let metadata = account_metadata::load(&slot.dir).ok()?;
-            metadata.claude_identity.is_some_and(|stored| stored.same_owner(owner)).then_some(metadata.id)
-        })
+        self.owner_slot(owner).and_then(|slot| account_metadata::load(&slot.dir).ok()).map(|metadata| metadata.id)
     }
     pub(crate) async fn remove(self: &Arc<Self>, key: String) -> Result<(), AccountError> {
         let this = self.clone();
@@ -595,7 +638,9 @@ impl ClaudeAccounts {
             let _lease = OperationLease::acquire(&this.store).map_err(|_| AccountError::Busy)?;
             let _revision = super::refresh::RevisionGuard::new(&this.coordinator);
             let a = this.find(&key)?;
-            this.clear(Some(&a.dir))?;
+            if this.sessions.state_before(&[&a.dir], &[], 0) != SessionState::Clear {
+                return Err(AccountError::SessionBusy);
+            }
             this.store
                 .remove(Service::Claude, &key)
                 .map_err(|_| AccountError::Store)
@@ -626,27 +671,11 @@ impl ClaudeAccounts {
 }
 
 impl Ownership for ClaudeAccounts {
-    fn adoption_permits<'a>(&'a self, slot: &'a Path, auth: &'a CredentialDocument, successor: &'a CredentialDocument) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            if self.clear_for_refresh(slot, auth).is_err() {return false;}
-            let Ok(meta) = account_metadata::load(slot) else {return false;};
-            let Some(id) = meta.claude_identity else {return false;};
-            match CredentialDocument::read(&self.live.credentials) {
-                Ok(live) => {
-                    if live.same_lineage(auth) || live.same_lineage(successor) {return false;}
-                    let Ok((current, active)) = self.verified(&self.live).await else {return false;};
-                    if active.same_owner(&id) || current.same_lineage(auth) || current.same_lineage(successor) {return false;}
-                }
-                Err(CredentialError::Absent) => (),
-                Err(_) => return false,
-            }
-            self.clear_for_refresh(slot, auth).is_ok() && CredentialDocument::read(&slot.join(".credentials.json")).is_ok_and(|a| a.same_as(auth))
-        })
-    }
     fn successor_matches<'a>(
         &'a self,
         slot: &'a Path,
-        auth: &'a CredentialDocument,
+        origin: &'a CredentialDocument,
+        successor: &'a CredentialDocument,
     ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let Ok(meta) = account_metadata::load(slot) else {
@@ -655,10 +684,10 @@ impl Ownership for ClaudeAccounts {
             let Some(expected) = meta.claude_identity else {
                 return false;
             };
-            self.probe
-                .identity(auth)
-                .await
-                .is_ok_and(|id| id.same_owner(&expected))
+            match self.probe.identity(successor).await {
+                Ok(id) => id.same_owner(&expected),
+                Err(_) => super::grant_binding::bound(slot, origin),
+            }
         })
     }
     fn permits<'a>(&'a self, slot: &'a Path, auth: &'a CredentialDocument) -> BoxFuture<'a, bool> {
@@ -835,6 +864,32 @@ pub(crate) mod tests {
         );
     }
     #[tokio::test]
+    async fn a_refused_target_probe_says_why() {
+        use crate::claude::http::{Operation, Reply};
+        struct Fixed(Result<u16, Failure>);
+        impl Transport for Fixed {
+            fn get<'a>(&'a self, _: Operation, _: &'a str) -> BoxFuture<'a, Result<Reply, Failure>> {
+                Box::pin(async move { self.0.map(|status| Reply { status, retry_after: None, body: b"{}".to_vec() }) })
+            }
+        }
+        for (reply, expected) in [
+            (Ok(401), AccountError::NeedsLogin),
+            (Ok(429), AccountError::RateLimited),
+            (Ok(503), AccountError::Unreachable),
+            (Err(Failure::Offline), AccountError::Unreachable),
+            (Err(Failure::Tls), AccountError::Unreachable),
+            (Ok(403), AccountError::UnknownIdentity),
+            (Ok(200), AccountError::UnknownIdentity),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut a, target) = setup(t.path(), 0);
+            Arc::get_mut(&mut a).unwrap().probe = Arc::new(ClaudeClient::with_transport(Fixed(reply)));
+            let before = fs::read(&a.live.credentials).unwrap();
+            assert_eq!(a.switch_to(target.key).await, Err(expected), "{reply:?}");
+            assert!(fs::read(&a.live.credentials).unwrap() == before);
+        }
+    }
+    #[tokio::test]
     async fn unconfirmed_landed_identity_rolls_back_without_losing_outgoing() {
         let t = tempfile::tempdir().unwrap();
         let (a, target) = setup(t.path(), 3);
@@ -867,17 +922,73 @@ pub(crate) mod tests {
                 .await
         );
     }
+    struct ExpiredFails;
+    impl IdentityProbe for ExpiredFails {
+        fn identity<'a>(&'a self, a: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
+            Box::pin(async move {
+                if a.expired(crate::poller::unix_now()) { return Err(AccountError::NeedsLogin); }
+                Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(a).await
+            })
+        }
+    }
+    fn expired_target(root: &Path) -> (Arc<ClaudeAccounts>, StoredAccount, CredentialDocument) {
+        let (mut a, target) = setup(root, 0);
+        Arc::get_mut(&mut a).unwrap().probe = Arc::new(ExpiredFails);
+        let path = target.dir.join(".credentials.json");
+        let mut expired = read_object(&path).unwrap();
+        expired["claudeAiOauth"]["expiresAt"] = 1_000.into();
+        write_atomic(&path, &serde_json::to_vec(&expired).unwrap()).unwrap();
+        (a, target, CredentialDocument { value: expired })
+    }
     #[tokio::test]
-    async fn an_expired_saved_copy_can_refresh_without_a_profile_probe() {
-        struct ExpiredFails;
-        impl IdentityProbe for ExpiredFails {
+    async fn an_expired_bound_login_is_activated_and_left_without_a_probe() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, target, expired) = expired_target(t.path());
+        super::super::grant_binding::record(&target.dir, &expired, Some(1)).unwrap();
+        assert_eq!(a.switch_to(target.key.clone()).await, Ok(()));
+        assert!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(&expired));
+        let previous = a.store.claude_accounts().unwrap().into_iter().find(|s| s.key != target.key).unwrap();
+        assert_eq!(a.switch_to(previous.key).await, Ok(()));
+        assert!(CredentialDocument::read(&a.live.credentials).unwrap().identity(&a.live.global_config).unwrap().organization_uuid == "org-a");
+        assert!(!a.store.root.join("recovery/unclaimed").exists());
+    }
+    #[tokio::test]
+    async fn an_expired_login_without_proof_or_with_a_dead_grant_is_not_activated() {
+        for dead in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target, expired) = expired_target(t.path());
+            let other = CredentialDocument::read(&profile(&t.path().join("other"), "org-c").credentials).unwrap();
+            super::super::grant_binding::record(&target.dir, if dead { &expired } else { &other }, Some(1)).unwrap();
+            if dead {
+                let dir = a.store.root.join("recovery/refresh").join(uuid::Uuid::new_v4().to_string());
+                fs::create_dir_all(&dir).unwrap();
+                write_atomic(&dir.join("predecessor"), &serde_json::to_vec(&expired.value).unwrap()).unwrap();
+                write_atomic(&dir.join("manifest.json"), br#"{"version":1,"state":"invalid_grant"}"#).unwrap();
+            }
+            let before = fs::read(&a.live.credentials).unwrap();
+            assert_eq!(a.switch_to(target.key).await, Err(AccountError::NeedsLogin));
+            assert!(fs::read(&a.live.credentials).unwrap() == before);
+        }
+    }
+    #[tokio::test]
+    async fn a_rate_limited_outgoing_check_leaves_no_blocking_backup() {
+        struct OutgoingLimited;
+        impl IdentityProbe for OutgoingLimited {
             fn identity<'a>(&'a self, a: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
                 Box::pin(async move {
-                    if a.expired(crate::poller::unix_now()) { return Err(AccountError::UnknownIdentity); }
+                    if a.value["fixtureOrg"] == "org-a" { return Err(AccountError::RateLimited); }
                     Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(a).await
                 })
             }
         }
+        let t = tempfile::tempdir().unwrap();
+        let (mut a, target) = setup(t.path(), 0);
+        Arc::get_mut(&mut a).unwrap().probe = Arc::new(OutgoingLimited);
+        assert_eq!(a.switch_to(target.key).await, Err(AccountError::RateLimited));
+        assert!(!a.store.root.join("recovery/unclaimed").exists());
+    }
+    #[tokio::test]
+    async fn an_expired_saved_copy_can_refresh_without_a_profile_probe() {
         let t = tempfile::tempdir().unwrap();
         let live = profile(&t.path().join("live"), "org-a");
         let saved = profile(&t.path().join("target"), "org-b");
@@ -936,7 +1047,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn session_census_does_not_block_switching_but_still_guards_refresh_remove_and_save() {
+    async fn session_census_guards_only_refresh_and_a_slot_in_use() {
         for state in [SessionState::Owned, SessionState::Unknown] {
             let t = tempfile::tempdir().unwrap();
             let (mut accounts, target) = setup(t.path(), 0);
@@ -945,7 +1056,7 @@ pub(crate) mod tests {
             let inactive = CredentialDocument::read(&target.dir.join(".credentials.json")).unwrap();
             assert!(!accounts.permits(&target.dir, &inactive).await);
             assert_eq!(accounts.remove(target.key.clone()).await, Err(AccountError::SessionBusy));
-            assert_eq!(accounts.save_live(None).await.err(), Some(AccountError::SessionBusy));
+            assert!(accounts.save_live(None).await.is_ok());
             accounts.set_disabled(target.key.clone(), true).await.unwrap();
             assert!(accounts.find(&target.key).unwrap().disabled);
             accounts.set_disabled(target.key.clone(), false).await.unwrap();
@@ -1100,29 +1211,174 @@ pub(crate) mod tests {
         assert!(fs::read(&a.live.credentials).unwrap() == before);
     }
     #[tokio::test]
-    async fn unattributed_outgoing_is_preserved_unclaimed_and_never_overwritten() {
+    async fn unattributed_outgoing_is_preserved_once_and_does_not_block_switching() {
         let t = tempfile::tempdir().unwrap();
-        let (a, target) = setup(t.path(), 2);
+        let (mut a, target) = setup(t.path(), usize::MAX);
+        Arc::get_mut(&mut a).unwrap().probe = Arc::new(Unproven("org-a"));
         let before = fs::read(&a.live.credentials).unwrap();
-        assert_eq!(
-            a.switch_to(target.key).await,
-            Err(AccountError::BackupPending)
-        );
-        assert!(fs::read(&a.live.credentials).unwrap() == before);
-        assert_eq!(
-            fs::read_dir(a.store.root.join("recovery/unclaimed"))
-                .unwrap()
-                .count(),
-            1
-        );
-        assert_eq!(a.pending_activation(), Err(AccountError::BackupPending));
+        let config = fs::read(&a.live.global_config).unwrap();
+        for _ in 0..2 {
+            a.switch_to(target.key.clone()).await.unwrap();
+            assert!(a.verified(&a.live).await.unwrap().1.organization_uuid == "org-b");
+            write_atomic(&a.live.credentials, &before).unwrap();
+            write_atomic(&a.live.global_config, &config).unwrap();
+        }
+        let copies: Vec<_> = fs::read_dir(a.store.root.join("recovery/unclaimed")).unwrap().flatten().collect();
+        assert_eq!(copies.len(), 1);
+        assert!(fs::read(copies[0].path().join("credentials")).unwrap() == before);
+        assert_eq!(a.store.claude_accounts().unwrap().len(), 1, "an unproven login never becomes a saved account");
     }
-    #[test]
-    fn an_interrupted_unclaimed_copy_is_not_reported_as_a_waiting_backup() {
+    struct Unproven(&'static str);
+    impl IdentityProbe for Unproven {
+        fn identity<'a>(&'a self, a: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
+            Box::pin(async move {
+                if a.value["fixtureOrg"] == self.0 { return Err(AccountError::NeedsLogin); }
+                Probe { calls: AtomicUsize::new(0), fail_at: usize::MAX }.identity(a).await
+            })
+        }
+    }
+    struct Failing(AccountError);
+    impl IdentityProbe for Failing {
+        fn identity<'a>(&'a self, _: &'a CredentialDocument) -> BoxFuture<'a, Result<ClaudeIdentity, AccountError>> {
+            Box::pin(async move { Err(self.0) })
+        }
+    }
+    #[tokio::test]
+    async fn proven_logins_switch_while_claude_is_limited_or_unreachable() {
+        for error in [AccountError::RateLimited, AccountError::Unreachable] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut a, target) = setup(t.path(), usize::MAX);
+            a.save_live(None).await.unwrap();
+            let target_auth = CredentialDocument::read(&target.dir.join(".credentials.json")).unwrap();
+            super::super::grant_binding::record(&target.dir, &target_auth, Some(1)).unwrap();
+            Arc::get_mut(&mut a).unwrap().probe = Arc::new(Failing(error));
+            a.switch_to(target.key).await.unwrap();
+            assert!(CredentialDocument::read(&a.live.credentials).unwrap().same_lineage(&target_auth));
+            assert!(!a.store.root.join("recovery/unclaimed").exists());
+        }
+    }
+    #[tokio::test]
+    async fn a_discarded_refresh_never_vouches_for_its_grant() {
+        for marker in ["same", "unreadable"] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target, expired) = expired_target(t.path());
+            super::super::grant_binding::record(&target.dir, &expired, Some(1)).unwrap();
+            let path = target.dir.join(super::super::refresh::REFUSED_MARKER);
+            if marker == "same" { write_atomic(&path, &serde_json::to_vec(&expired.value).unwrap()).unwrap(); } else { fs::write(&path, b"corrupt").unwrap(); }
+            assert!(!a.vouched(&expired, &account_metadata::load(&target.dir).unwrap().claude_identity.unwrap(), 2_000));
+            assert_eq!(a.switch_to(target.key).await, Err(AccountError::NeedsLogin));
+        }
+    }
+    #[tokio::test]
+    async fn a_signed_out_or_damaged_live_file_does_not_block_switching() {
+        for damaged in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target) = setup(t.path(), usize::MAX);
+            let left: &[u8] = if damaged { b"{\"claudeAiOauth\":" } else { br#"{"mcpOAuth":{"kept":true}}"# };
+            fs::write(&a.live.credentials, left).unwrap();
+            a.switch_to(target.key).await.unwrap();
+            assert!(a.verified(&a.live).await.unwrap().1.organization_uuid == "org-b");
+            assert_eq!(read_object(&a.live.credentials).unwrap()["mcpOAuth"]["kept"] == true, !damaged);
+            assert_eq!(a.store.root.join("recovery/unclaimed").exists(), damaged);
+        }
+    }
+    #[tokio::test]
+    async fn an_interrupted_switch_is_finished_by_the_next_one() {
         let t = tempfile::tempdir().unwrap();
-        let (a, _) = setup(t.path(), 2);
-        fs::create_dir_all(a.store.root.join("recovery/unclaimed").join(uuid::Uuid::new_v4().to_string())).unwrap();
-        assert_eq!(a.pending_activation(), Err(AccountError::RecoveryRequired));
+        let (a, target) = setup(t.path(), usize::MAX);
+        a.save_live(None).await.unwrap();
+        let old = CredentialDocument::read(&a.live.credentials).unwrap();
+        let old_id = old.identity(&a.live.global_config).unwrap();
+        let next = CredentialDocument::read(&target.dir.join(".credentials.json")).unwrap();
+        let next_id = account_metadata::load(&target.dir).unwrap().claude_identity.unwrap();
+        let root = a.store.root.join("recovery/switch");
+        Transaction::prepare_checked(&a.live, &target.dir.join(".credentials.json"), &target.dir.join("oauth-account.json"), &root,
+            super::super::transaction::Expected { live: Live::Verified(&old, &old_id), target: (&next, &next_id) }).unwrap()
+            .interrupt_after_credentials().unwrap_err();
+        a.switch_to(target.key).await.unwrap();
+        assert!(a.verified(&a.live).await.unwrap().1.organization_uuid == "org-b");
+        assert!(!a.store.root.join("recovery/unclaimed").exists(), "both logins are already saved");
+        for entry in crate::recovery::list(&a.store).unwrap() {
+            crate::recovery::discard(&a.store, &entry.id, true).unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn a_damaged_slot_does_not_block_the_other_accounts() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, target) = setup(t.path(), usize::MAX);
+        let active = a.save_live(None).await.unwrap();
+        fs::write(target.dir.join(".credentials.json"), b"corrupt").unwrap();
+        assert_eq!(a.switch_to(target.key.clone()).await, Err(AccountError::NeedsLogin));
+        let again = profile(&t.path().join("again"), "org-b");
+        a.store.save_claude(&again, None).unwrap();
+        a.switch_to(target.key).await.unwrap();
+        a.switch_to(active.key).await.unwrap();
+    }
+    #[tokio::test]
+    async fn a_new_sign_in_replaces_only_a_dead_live_login() {
+        for (dead, expired) in [(false, false), (true, false), (false, true)] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut a, _) = setup(t.path(), usize::MAX);
+            let active = a.save_live(None).await.unwrap();
+            let mut live = read_object(&a.live.credentials).unwrap();
+            if dead { live["fixtureOrg"] = "revoked".into(); }
+            if expired { live["claudeAiOauth"]["expiresAt"] = 1_000.into(); }
+            write_atomic(&a.live.credentials, &serde_json::to_vec(&live).unwrap()).unwrap();
+            let mut signed_in = read_object(&active.dir.join(".credentials.json")).unwrap();
+            signed_in["claudeAiOauth"]["accessToken"] = "synthetic-signed-in".into();
+            signed_in["claudeAiOauth"]["refreshToken"] = "synthetic-signed-in-grant".into();
+            let signed_in = CredentialDocument { value: signed_in };
+            write_atomic(&active.dir.join(".credentials.json"), &serde_json::to_vec(&signed_in.value).unwrap()).unwrap();
+            if expired { super::super::grant_binding::record(&active.dir, &CredentialDocument { value: live.clone() }, None).unwrap(); }
+            Arc::get_mut(&mut a).unwrap().probe = Arc::new(Unproven("revoked"));
+            a.renew_live(&active.key).await;
+            assert_eq!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(&signed_in), dead || expired, "{dead} {expired}");
+        }
+    }
+    #[tokio::test]
+    async fn an_older_live_login_never_replaces_a_newer_saved_one() {
+        for newer_saved in [true, false] {
+            let t = tempfile::tempdir().unwrap();
+            let (a, target) = setup(t.path(), usize::MAX);
+            let active = a.save_live(None).await.unwrap();
+            let saved_path = active.dir.join(".credentials.json");
+            let expiring = |path: &Path, name: &str, at: i64| {
+                let mut value = read_object(path).unwrap();
+                value["claudeAiOauth"]["accessToken"] = format!("synthetic-{name}").into();
+                value["claudeAiOauth"]["refreshToken"] = format!("synthetic-{name}-grant").into();
+                value["claudeAiOauth"]["expiresAt"] = at.into();
+                write_atomic(path, &serde_json::to_vec(&value).unwrap()).unwrap();
+                CredentialDocument { value }
+            };
+            let base = (crate::poller::unix_now() + 3600) * 1000;
+            let saved = expiring(&saved_path, "saved", if newer_saved { base + 1000 } else { base });
+            let live = expiring(&a.live.credentials, "live", if newer_saved { base } else { base + 1000 });
+            let owner = live.identity(&a.live.global_config).unwrap();
+            let expected = if newer_saved { &saved } else { &live };
+            a.remember_live(&live, &owner).await;
+            assert!(CredentialDocument::read(&saved_path).unwrap().same_as(expected), "poll {newer_saved}");
+            a.switch_to(target.key).await.unwrap();
+            assert!(CredentialDocument::read(&saved_path).unwrap().same_as(expected), "switch {newer_saved}");
+            a.switch_to(active.key).await.unwrap();
+            assert!(CredentialDocument::read(&a.live.credentials).unwrap().same_as(expected), "back {newer_saved}");
+        }
+    }
+    #[tokio::test]
+    async fn a_damaged_refresh_backup_of_one_account_keeps_the_proof_of_another() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, target, expired) = expired_target(t.path());
+        super::super::grant_binding::record(&target.dir, &expired, Some(1)).unwrap();
+        let owner = account_metadata::load(&target.dir).unwrap();
+        let identity = owner.claude_identity.unwrap();
+        let dir = a.store.root.join("recovery/refresh").join(uuid::Uuid::new_v4().to_string());
+        super::super::private_fs::private_dir(&dir).unwrap();
+        fs::write(dir.join("predecessor"), b"corrupt").unwrap();
+        for (id, vouched) in [(uuid::Uuid::new_v4(), true), (owner.id, false)] {
+            write_atomic(&dir.join("manifest.json"), serde_json::json!({"version":1,"account_id":id,"state":"pending"}).to_string().as_bytes()).unwrap();
+            assert_eq!(a.vouched(&expired, &identity, 2_000), vouched);
+        }
+        fs::remove_file(dir.join("manifest.json")).unwrap();
+        assert!(a.vouched(&expired, &identity, 2_000), "never sent");
     }
     #[tokio::test]
     async fn missing_live_home_can_activate_a_verified_target() {
@@ -1153,22 +1409,25 @@ pub(crate) mod tests {
         assert!(fs::read(&a.live.credentials).unwrap() == before);
     }
     #[tokio::test]
-    async fn unresolved_refresh_successor_blocks_activation_without_erasing_entry() {
-        let t = tempfile::tempdir().unwrap();
-        let (a, target) = setup(t.path(), 0);
-        let before = fs::read(&a.live.credentials).unwrap();
-        let recovery = a
-            .store
-            .root
-            .join("recovery/refresh")
-            .join(uuid::Uuid::new_v4().to_string());
-        super::super::private_fs::private_dir(&recovery).unwrap();
-        write_atomic(&recovery.join("manifest.json"), br#"{"state":"pending"}"#).unwrap();
-        assert_eq!(
-            a.switch_to(target.key).await,
-            Err(AccountError::RecoveryRequired)
-        );
-        assert!(recovery.join("manifest.json").exists());
-        assert!(fs::read(&a.live.credentials).unwrap() == before);
+    async fn leftovers_of_a_refresh_are_settled_before_activation() {
+        for (own, answered, expected) in [(false, false, Ok(())), (true, true, Ok(())), (true, false, Err(AccountError::NeedsLogin))] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut a, target) = setup(t.path(), usize::MAX);
+            Arc::get_mut(&mut a).unwrap().sessions = Arc::new(SessionFixture(SessionState::Owned));
+            let before = fs::read(&a.live.credentials).unwrap();
+            let sent = CredentialDocument::read(&target.dir.join(".credentials.json")).unwrap();
+            let issued = sent.successor(&serde_json::json!({"access_token":"synthetic-issued","refresh_token":"synthetic-issued-grant","expires_in":3600}), crate::poller::unix_now()).unwrap();
+            let id = if own { account_metadata::load(&target.dir).unwrap().id } else { uuid::Uuid::new_v4() };
+            let dir = a.store.root.join("recovery/refresh").join(uuid::Uuid::new_v4().to_string());
+            super::super::private_fs::private_dir(&dir).unwrap();
+            write_atomic(&dir.join("predecessor"), &serde_json::to_vec(&sent.value).unwrap()).unwrap();
+            if answered { write_atomic(&dir.join("successor"), &serde_json::to_vec(&issued.value).unwrap()).unwrap(); }
+            write_atomic(&dir.join("manifest.json"), serde_json::json!({"version":1,"account_id":id,"state":"pending"}).to_string().as_bytes()).unwrap();
+            assert_eq!(a.switch_to(target.key).await, expected);
+            let live = CredentialDocument::read(&a.live.credentials).unwrap();
+            assert_eq!(live.bearer() == "synthetic-issued", answered);
+            assert_eq!(dir.exists(), !answered);
+            assert_eq!(fs::read(&a.live.credentials).unwrap() == before, expected.is_err());
+        }
     }
 }

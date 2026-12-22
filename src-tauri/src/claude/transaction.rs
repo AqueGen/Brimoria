@@ -60,8 +60,14 @@ pub(crate) struct Transaction {
     target: Option<(PathBuf, PathBuf, CredentialDocument, Value)>,
 }
 
+pub(crate) enum Live<'a> {
+    Verified(&'a CredentialDocument, &'a ClaudeIdentity),
+    SignedOut,
+    Preserved,
+}
+
 pub(crate) struct Expected<'a> {
-    pub live: Option<(&'a CredentialDocument, &'a ClaudeIdentity)>,
+    pub live: Live<'a>,
     pub target: (&'a CredentialDocument, &'a ClaudeIdentity),
 }
 
@@ -102,7 +108,30 @@ fn equal_files(a: &Path, b: &Path) -> Result<bool, TransactionError> {
     Ok(read(a)? == read(b)?)
 }
 
+fn account_of(path: &Path) -> Result<Value, TransactionError> {
+    reject_links(path).map_err(|_| TransactionError::RecoveryRequired)?;
+    optional_object(path)
+        .map(|config| config.map_or(Value::Null, |mut config| config["oauthAccount"].take()))
+        .map_err(|_| TransactionError::RecoveryRequired)
+}
+
+fn same_account(a: &Path, b: &Path) -> Result<bool, TransactionError> {
+    Ok(account_of(a)? == account_of(b)?)
+}
+
 impl Transaction {
+    pub(crate) fn retire_interrupted(recovery_root: &Path, current: &Path) {
+        for dir in fs::read_dir(recovery_root).into_iter().flatten().flatten().map(|e| e.path()).filter(|dir| dir != current) {
+            let path = dir.join("manifest.json");
+            if let Ok(mut manifest) = read_object(&path)
+                && !matches!(manifest["phase"].as_str(), Some("Published" | "RolledBack"))
+            {
+                manifest["phase"] = "RolledBack".into();
+                let _ = write_atomic(&path, manifest.to_string().as_bytes());
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn interrupt_after_credentials(self) -> Result<(), TransactionError> {self.publish_until(1)}
 
@@ -179,10 +208,13 @@ impl Transaction {
         let account = read_object(oauth_account)?;
         let target_proof = expected.as_ref().map(|_| (target.to_path_buf(), oauth_account.to_path_buf(), CredentialDocument {value:composed.clone()}, account.clone()));
         if let Some(expected)=expected {
-            if live.as_ref()!=expected.live.map(|(auth,_)|&auth.value) || composed!=expected.target.0.value || !matches_owner(&account,expected.target.1) {return Err(TransactionError::Changed);}
-            if let Some((_,id))=expected.live {
-                if !global.as_ref().is_some_and(|config|matches_owner(&config["oauthAccount"],id)) {return Err(TransactionError::Changed);}
-            }
+            let unchanged = match expected.live {
+                Live::Verified(auth, id) => live.as_ref() == Some(&auth.value)
+                    && global.as_ref().is_some_and(|config| matches_owner(&config["oauthAccount"], id)),
+                Live::SignedOut => live.as_ref().is_none_or(|v| v["claudeAiOauth"].is_null()),
+                Live::Preserved => true,
+            };
+            if !unchanged || composed!=expected.target.0.value || !matches_owner(&account,expected.target.1) {return Err(TransactionError::Changed);}
         }
         if super::credentials::text(&account["accountUuid"]).is_none()
             || super::credentials::text(&account["organizationUuid"]).is_none()
@@ -246,14 +278,19 @@ impl Transaction {
             }
             Ok(())
         };
-        stage()?;
-        if !locks.healthy()
-            || optional_object(&paths.credentials)? != live
-            || optional_object(&paths.global_config)? != global
-        {
-            return Err(TransactionError::Changed);
+        let staged = stage().and_then(|_| {
+            if !locks.healthy()
+                || optional_object(&paths.credentials)? != live
+                || optional_object(&paths.global_config)? != global
+            {
+                return Err(TransactionError::Changed);
+            }
+            tx.persist()
+        });
+        if let Err(error) = staged {
+            let _ = fs::remove_dir_all(&tx.dir);
+            return Err(error);
         }
-        tx.persist()?;
         if stop == 4 {
             return Err(TransactionError::Interrupted);
         }
@@ -401,9 +438,9 @@ impl Transaction {
         let locks = ClaudeFileLocks::acquire(&self.paths, Duration::from_millis(250))
             .map_err(|_| TransactionError::Busy)?;
         let old_credentials = equal_files(&self.paths.credentials, &self.dir.join("old-credentials"))?;
-        let old_config = equal_files(&self.paths.global_config, &self.dir.join("old-config"))?;
+        let old_config = same_account(&self.paths.global_config, &self.dir.join("old-config"))?;
         let new_credentials = equal_files(&self.paths.credentials, &self.dir.join("new-credentials"))?;
-        let new_config = equal_files(&self.paths.global_config, &self.dir.join("new-config"))?;
+        let new_config = same_account(&self.paths.global_config, &self.dir.join("new-config"))?;
         let changed = !old_credentials || !old_config;
         if (old_credentials || new_credentials) && (old_config || new_config) {
             before(changed, new_credentials && new_config);
@@ -413,59 +450,64 @@ impl Transaction {
     }
 
     pub(crate) fn rollback_locked(&mut self, locks: &ClaudeFileLocks) -> Result<(), TransactionError> {
-        for (live, old, new) in [
-            (
-                &self.paths.credentials,
-                "old-credentials",
-                "new-credentials",
-            ),
-            (&self.paths.global_config, "old-config", "new-config"),
-        ] {
-            if !equal_files(live, &self.dir.join(old))? && !equal_files(live, &self.dir.join(new))?
-            {
-                return Err(TransactionError::RecoveryRequired);
-            }
+        let old_credentials = self.dir.join("old-credentials");
+        let old_config = self.dir.join("old-config");
+        let new_config = self.dir.join("new-config");
+        let credentials_restored = equal_files(&self.paths.credentials, &old_credentials)?;
+        if matches!(self.manifest.phase, Phase::Prepared) && credentials_restored {
+            self.manifest.phase = Phase::RolledBack;
+            return self.persist();
+        }
+        if !credentials_restored && !equal_files(&self.paths.credentials, &self.dir.join("new-credentials"))?
+            || !same_account(&self.paths.global_config, &old_config)? && !same_account(&self.paths.global_config, &new_config)?
+        {
+            return Err(TransactionError::RecoveryRequired);
         }
         self.manifest.phase = Phase::Restoring;
         self.persist()?;
-        for (live, old, new, existed) in [
-            (
-                &self.paths.credentials,
-                "old-credentials",
-                "new-credentials",
-                self.manifest.old_credentials,
-            ),
-            (
-                &self.paths.global_config,
-                "old-config",
-                "new-config",
-                self.manifest.old_config,
-            ),
-        ] {
-            if !locks.healthy() {
-                return Err(TransactionError::RecoveryRequired);
-            }
-            if equal_files(live, &self.dir.join(old))? {
-                continue;
-            }
-            if !equal_files(live, &self.dir.join(new))? {
-                return Err(TransactionError::RecoveryRequired);
-            }
-            if existed {
-                copy_atomic(&self.dir.join(old), live)
+        if !locks.healthy() {
+            return Err(TransactionError::RecoveryRequired);
+        }
+        if !credentials_restored {
+            if self.manifest.old_credentials {
+                copy_atomic(&old_credentials, &self.paths.credentials)
                     .map_err(|_| TransactionError::RecoveryRequired)?;
             } else {
-                fs::remove_file(live).map_err(|_| TransactionError::RecoveryRequired)?;
+                fs::remove_file(&self.paths.credentials).map_err(|_| TransactionError::RecoveryRequired)?;
             }
+        }
+        if !locks.healthy() {
+            return Err(TransactionError::RecoveryRequired);
+        }
+        if !same_account(&self.paths.global_config, &old_config)? {
+            self.restore_config(&old_config, &new_config)?;
         }
         self.manifest.phase = Phase::RolledBack;
         if !locks.healthy()
             || !equal_files(&self.paths.credentials, &self.dir.join("old-credentials"))?
-            || !equal_files(&self.paths.global_config, &self.dir.join("old-config"))?
+            || !same_account(&self.paths.global_config, &old_config)?
         {
             return Err(TransactionError::RecoveryRequired);
         }
         self.persist()
+    }
+
+    fn restore_config(&self, old: &Path, new: &Path) -> Result<(), TransactionError> {
+        let live = &self.paths.global_config;
+        let untouched = equal_files(live, new)?;
+        let restored = if untouched && self.manifest.old_config {
+            copy_atomic(old, live)
+        } else if untouched {
+            fs::remove_file(live)
+        } else {
+            let mut config = read_object(live).map_err(|_| TransactionError::RecoveryRequired)?;
+            match account_of(old)? {
+                Value::Null => { config.as_object_mut().unwrap().remove("oauthAccount"); }
+                account => config["oauthAccount"] = account,
+            }
+            write_atomic(live, &serde_json::to_vec(&config).map_err(|_| TransactionError::RecoveryRequired)?)
+        };
+        restored.map_err(|_| TransactionError::RecoveryRequired)
     }
 }
 
@@ -482,7 +524,7 @@ mod tests {
         let old = live.identity(&p.global_config).unwrap();
         let target = CredentialDocument::read(&c).unwrap();
         let identity = ClaudeIdentity {account_uuid:"new".into(), organization_uuid:"org".into(), email:None, subscription:None};
-        let tx = Transaction::prepare_checked(&p,&c,&a,&t.path().join("recovery"),Expected{live:Some((&live,&old)),target:(&target,&identity)}).unwrap();
+        let tx = Transaction::prepare_checked(&p,&c,&a,&t.path().join("recovery"),Expected{live:Live::Verified(&live,&old),target:(&target,&identity)}).unwrap();
         fs::write(&c, json!({"claudeAiOauth":{"accessToken":"synthetic-rotated"}}).to_string()).unwrap();
         assert_eq!(tx.publish().err(),Some(TransactionError::Changed));
         assert!(fs::read(&p.credentials).unwrap() == before);
@@ -531,7 +573,7 @@ mod tests {
                 let path=if target_drift {&a} else {&p.global_config};let mut changed=read_object(path).unwrap();
                 if target_drift {changed[field]="external".into();} else {changed["oauthAccount"][field]="external".into();}
                 write_atomic(path,&serde_json::to_vec(&changed).unwrap()).unwrap();let before=fs::read(&p.credentials).unwrap();
-                let result=Transaction::prepare_checked(&p,&c,&a,&t.path().join("recovery"),Expected {live:Some((&live,&old)),target:(&target,&next)});
+                let result=Transaction::prepare_checked(&p,&c,&a,&t.path().join("recovery"),Expected {live:Live::Verified(&live,&old),target:(&target,&next)});
                 assert_eq!(result.err(),Some(TransactionError::Changed));assert!(fs::read(&p.credentials).unwrap()==before);assert!(read_object(path).unwrap()==changed);
             }
         }
@@ -590,6 +632,34 @@ mod tests {
         assert!(fs::read(&p.credentials).unwrap() == outside);
         assert!(dir.join("old-credentials").exists());
         assert!(dir.join("new-credentials").exists());
+    }
+
+    #[test]
+    fn rollback_keeps_what_claude_code_wrote_to_its_config_meanwhile() {
+        let (t, p, c, a) = fixture();
+        let old_credentials = fs::read(&p.credentials).unwrap();
+        let tx = Transaction::prepare(&p, &c, &a, &t.path().join("recovery")).unwrap();
+        let dir = tx.dir.clone();
+        tx.publish_until(3).unwrap_err();
+        let mut config = read_object(&p.global_config).unwrap();
+        config["projects"]["added"] = true.into();
+        fs::write(&p.global_config, config.to_string()).unwrap();
+        Transaction::open(&p, &dir).unwrap().rollback().unwrap();
+        let restored = read_object(&p.global_config).unwrap();
+        assert_eq!(restored["oauthAccount"]["accountUuid"], "old");
+        assert_eq!(restored["projects"], json!({"keep":true,"added":true}));
+        assert!(fs::read(&p.credentials).unwrap() == old_credentials);
+    }
+
+    #[test]
+    fn a_config_written_before_publication_leaves_nothing_to_restore() {
+        let (t, p, c, a) = fixture();
+        let mut tx = Transaction::prepare(&p, &c, &a, &t.path().join("recovery")).unwrap();
+        fs::write(&p.global_config, b"{}").unwrap();
+        let locks = ClaudeFileLocks::acquire(&p, Duration::ZERO).unwrap();
+        assert_eq!(tx.publish_locked(&locks).err(), Some(TransactionError::Changed));
+        Transaction::open(&p, tx.directory()).unwrap().rollback_locked(&locks).unwrap();
+        assert_eq!(fs::read(&p.global_config).unwrap(), b"{}");
     }
 
     #[test]

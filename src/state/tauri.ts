@@ -163,7 +163,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
   const policy = () => mockPolicies.get(service) ?? fixturePolicy;
   const damaged = () => state === "automation-damaged" && !repairedPolicies.has(service);
   if (cmd === "switch_account") {
-    if (state === "switch-blocked" && service === "claude") throw "claude.backupPending";
+    if (state === "switch-blocked" && service === "claude") throw "claude.recoveryRequired";
     const target = snapshot().accounts.find(a => a.service === service && a.key === args?.key);
     await delay(undefined);
     if (target && !target.active && !target.disabled) activate(target);
@@ -217,7 +217,6 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
     return record;
   }
   if (cmd === "delete_manual_credit") {const id=String(args!.accountId);mockCredits.set(id,(mockCredits.get(id) ?? []).filter(c => c.id !== args!.id)); return;}
-  if (cmd === "claude_switch_blocked") return state === "switch-blocked";
   if (cmd === "list_recovery") {
     if (state === "redesign") return [
       { id: "fixture-refresh", service: "claude", createdAt: snapshot().takenAt, reason: "refresh", readability: "readable", identity: null },

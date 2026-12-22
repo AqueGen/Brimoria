@@ -108,7 +108,7 @@ pub(crate) async fn verified_list(accounts: &Arc<ClaudeAccounts>) -> Result<Vec<
                 let (Ok(current),Ok(predecessor),Ok(successor))=(CredentialDocument::read(&slot.dir.join(".credentials.json")),CredentialDocument::read(&dir.join("predecessor")),CredentialDocument::read(&dir.join("successor"))) else {continue;};
                 if !current.same_as(&predecessor) && !current.same_as(&successor) {continue;}
                 if successor.reflected_secret(&serde_json::to_value(&meta).unwrap_or_default()) {continue;}
-                if accounts.adoption_permits(&slot.dir,&current,&successor).await && accounts.successor_matches(&slot.dir,&successor).await {
+                if accounts.successor_matches(&slot.dir,&predecessor,&successor).await {
                     entry.identity=meta.claude_identity.map(|id| format!("{} · {}",id.email.unwrap_or_else(||"Claude".into()),id.organization_uuid));
                 }
             }
@@ -140,8 +140,8 @@ pub(crate) fn discard(store: &Store, id: &str, confirmed: bool) -> Result<(), St
     if !confirmed {return Err("Confirm permanent discard of this backup before retrying".into());}
     let (group, path) = resolve(store, id)?;
     if group == "switch" {
-        let manifest = crate::claude::credentials::read_object(&path.join("manifest.json")).map_err(|_| ERROR)?;
-        if manifest["version"] != 1 || !matches!(manifest["phase"].as_str(),Some("Published"|"RolledBack")) {return Err("Restore the interrupted switch before discarding its rollback backup".into());}
+        let manifest = crate::claude::credentials::read_object(&path.join("manifest.json")).unwrap_or_default();
+        if manifest["version"] == 1 && matches!(manifest["phase"].as_str(),Some("Prepared"|"Credentials"|"Config"|"Restoring")) {return Err("Restore the interrupted switch before discarding its rollback backup".into());}
     }
     check_tree(&path)?;
     if path.is_dir() {fs::remove_dir_all(path)} else {fs::remove_file(path)}.map_err(|_| ERROR.into())
@@ -151,13 +151,13 @@ pub(crate) fn discard_selected(store: &Store, id: &str, confirmed: bool) -> Resu
     if !confirmed {return Err("Confirm permanent discard of this backup before retrying".into());}
     let (group, path) = resolve(store,id)?;
     if group == "refresh" {
-        let manifest = crate::claude::credentials::read_object(&path.join("manifest.json")).map_err(|_| ERROR)?;
-        let account_id = manifest["account_id"].as_str().and_then(|s|uuid::Uuid::parse_str(s).ok()).ok_or(ERROR)?;
-        if manifest["version"] != 1 {return Err(ERROR.into());}
+        use crate::claude::credentials::{CredentialError, read_object};
+        if matches!(read_object(&path.join("manifest.json")), Err(CredentialError::Absent)) {return discard(store,id,true);}
+        let predecessor = crate::claude::credentials::CredentialDocument::read(&path.join("predecessor"));
         for slot in store.claude_accounts().map_err(|_|ERROR)? {
-            if crate::account_metadata::load(&slot.dir).map_err(|_|ERROR)?.id == account_id {
-                crate::claude::credentials::CredentialDocument::read(&path.join("predecessor")).map_err(|_|ERROR)?;
-                crate::store::copy_atomic(&path.join("predecessor"),&slot.dir.join(".refresh-refused")).map_err(|_|ERROR)?;
+            let current = crate::claude::credentials::CredentialDocument::read(&slot.dir.join(".credentials.json"));
+            if let (Ok(refused), Ok(current)) = (&predecessor, &current) && current.same_lineage(refused) {
+                crate::store::copy_atomic(&path.join("predecessor"),&slot.dir.join(crate::claude::refresh::REFUSED_MARKER)).map_err(|_|ERROR)?;
             }
         }
     }
@@ -244,6 +244,21 @@ mod tests {
         recover(&a, &recovery_id, &id.to_string()).await.unwrap();
         assert!(!dir.exists());
         assert!(CredentialDocument::read(&slot.dir.join(".credentials.json")).unwrap().same_as(&successor));
+    }
+
+    #[test]
+    fn a_confirmed_discard_removes_entries_that_cannot_be_restored() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, _) = setup(t.path(), usize::MAX);
+        for group in ["refresh", "switch", "unclaimed"] {
+            for manifest in [None, Some("corrupt")] {
+                let dir = entry(&a.store, group);
+                if let Some(manifest) = manifest { fs::write(dir.join("manifest.json"), manifest).unwrap(); }
+                let id = list(&a.store).unwrap()[0].id.clone();
+                discard_selected(&a.store, &id, true).unwrap();
+                assert!(!dir.exists(), "{group} {manifest:?}");
+            }
+        }
     }
 
     #[test]
