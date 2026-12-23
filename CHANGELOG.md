@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.3](https://github.com/AqueGen/Brimoria/compare/v0.3.2...v0.3.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **login:** finish Claude and Codex sign-in in the browser without a code ([#27](https://github.com/AqueGen/Brimoria/issues/27)) ([88ad8a0](https://github.com/AqueGen/Brimoria/commit/88ad8a0ff9513158b36e9a2aa36efa1dee177597))
+* saved accounts can always be switched to or say what to do ([#25](https://github.com/AqueGen/Brimoria/issues/25)) ([33067d4](https://github.com/AqueGen/Brimoria/commit/33067d494b75ac142bd7a867bd5ce0c68e57477e))
+* **ui:** keep names, tabs and buttons whole in a narrow window ([#28](https://github.com/AqueGen/Brimoria/issues/28)) ([8caf477](https://github.com/AqueGen/Brimoria/commit/8caf4771745dcb19b22de300ec60aa9013268eb7))
+
 ## [0.3.2](https://github.com/AqueGen/Brimoria/compare/v0.3.1...v0.3.2) (2026-12-21)
 
 
