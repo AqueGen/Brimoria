@@ -73,7 +73,7 @@ Rules:
 - Spacing scale 4, 8, 12, 16, 24. Card radius 12, control radius 8. Controls 34 px high (30 px small). Minimum text 13 px, body 14 px, row name 15 px.
 - Shell: below 900 px wide, a top bar (52 px) with tabs. From 900 px, a left rail 200 px. The same four items in both.
 - Content: one column. Every block in a page has the same width. Content max width is 960 px at wide windows, centred in the space right of the rail. Settings: sub-menu 180 px plus a form column, all form blocks identical width.
-- 760 x 560 (smallest supported): top bar, one scroll area. Columns: account (flex), 5-hour 150, weekly 150, action 96, menu 34. About 4.5 rows fit before scrolling, so the attention strip is one line.
+- 560 x 420 (smallest supported) up to 1069 px: each account takes two lines. Line 1: name over the full row width, action 112, menu 34. Line 2: state, 5-hour, weekly. Below 900 px a top bar replaces the rail; below 741 px the Settings tab is an icon, and while an update button is in the bar every inactive tab is an icon.
 - 1400 x 900: rail 200 plus 960 container. The extra width buys two more columns: Model limit (130) and Free resets (110). Nothing else stretches.
 - Popup 320 x 420: header 40, body (active account and the best candidate per service, a "+N more" line that summarises the rest), footer 46. Never cut a row; if rows do not fit, they collapse into the summary line.
 - Row height is 54 px minimum and fixed per type. Columns line up across both services. Column headers repeat in the narrow layout.

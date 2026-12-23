@@ -99,7 +99,7 @@ export const uk: Dict = {
   "ui.expiresAt": "Спливає {date}",
   "ui.show": "Відкрити",
   "ui.mostRoom": "Найбільше залишку",
-  "ui.accounts": {"one":"{n} запис","few":"{n} записи","many":"{n} записів","other":"{n} запису"},
+  "ui.accounts": {"one":"{n} акаунт","few":"{n} акаунти","many":"{n} акаунтів","other":"{n} акаунта"},
   ...uk2,
   ...ukAutomation,
   ...ukGeneral,

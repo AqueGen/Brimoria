@@ -328,8 +328,8 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
   </div>;
   const navigation = <nav className="shell-nav" aria-label={t("nav.main")}>
     <div className="brand"><Mark size={22} label="Brimoria" /><span>Brimoria</span></div>
-    <div className="shell-tabs">{pages.map(item => <button type="button" key={item} className="shell-tab" aria-current={page === item ? "page" : undefined} onClick={() => navigate(item)}>
-      <Icon name={item} /><span title={item === "resets" ? t("nav.resets") : undefined}>{t(item === "settings" ? "app.settings" : item === "resets" ? "nav.resetsShort" : `nav.${item}`)}</span>
+    <div className="shell-tabs">{pages.map(item => <button type="button" key={item} className="shell-tab" title={t(item === "settings" ? "app.settings" : `nav.${item}`)} aria-current={page === item ? "page" : undefined} onClick={() => navigate(item)}>
+      <Icon name={item} /><span>{t(item === "settings" ? "app.settings" : item === "resets" ? "nav.resetsShort" : `nav.${item}`)}</span>
       {item === "resets" && visibleCredits.length > 0 && <span className="chip warn-t">{visibleCredits.length}</span>}
     </button>)}</div>
     <div className="shell-update"><UpdateButton update={update} onError={fail} /></div>
@@ -423,7 +423,7 @@ export default function App({ initial, initialOrder, resetInitiallyPending = fal
                 <button type="button" className="toggle-switch" role="switch" aria-label={t("setting.autoSwitch")} aria-checked={policy.autoSwitch}
                   disabled={!!login || mutation.pending !== null} onClick={() => setAutoSwitch(provider, !policy.autoSwitch)} /></span>}
               {accounts.length > 1 && <button type="button" className="btn small switch-next" title={next ? t("ui.switchTo", { name: nextName! }) : t("ui.noNextAccount")} aria-label={next ? t("ui.switchTo", { name: nextName! }) : `${t("ui.switchNext")}: ${t("ui.noNextAccount")}`} disabled={!next || !!login || busy}
-                onClick={() => next && switchTo(next)}>{next && mutation.pending === `${provider}:row:${next.key}` ? t("row.switching") : t("ui.switchNext")}</button>}
+                onClick={() => next && switchTo(next)}>{next && mutation.pending === `${provider}:row:${next.key}` ? t("row.switching") : t(wide ? "ui.switchNext" : "ui.switchNextShort")}</button>}
             </>;
             return <ServiceSection key={provider} name={serviceName(provider)} count={accounts.length} active={activeName}
               activeFirst={restarting} letter={provider === "codex" ? "X" : "C"} accent={`var(--${provider})`} actions={actions}>
