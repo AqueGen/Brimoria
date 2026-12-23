@@ -28,6 +28,8 @@ use crate::store::{Store, copy_atomic, login_id, same_login};
 use crate::claude::{accounts::ClaudeAccounts, login as claude_login};
 
 const CLAUDE_LATER: &str = "Claude accounts arrive in the next version";
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(15 * 60);
+const SIGN_IN_EXPIRED: &str = "login.expired";
 
 pub struct LoginRun {
     dir: PathBuf,
@@ -541,14 +543,15 @@ fn plain_login_line(line: &str) -> String {
     plain
 }
 
-fn login_line(line:&str)->Option<String> {
+fn login_line(line: &str) -> Option<String> {
     let plain = plain_login_line(line);
-    let line=plain.trim();
-    if matches!(line,"Starting device code sign-in"|"Waiting for sign-in...") {return Some(line.into());}
-    if line.split_whitespace().any(|word|word=="https://auth.openai.com/codex/device") {return Some("Open https://auth.openai.com/codex/device in your browser".into());}
-    let code=line.strip_prefix("Enter this one-time code: ").unwrap_or(line);
-    if code.len()==10 && code.as_bytes()[4]==b'-' && code.bytes().enumerate().all(|(i,c)| i==4 || c.is_ascii_uppercase() || c.is_ascii_digit()) {return Some(format!("Enter this one-time code: {code}"));}
-    None
+    let url = reqwest::Url::parse(plain.trim()).ok()?;
+    let local = |value: &str| reqwest::Url::parse(value).is_ok_and(|back| back.scheme() == "http"
+        && matches!(back.host_str(), Some("localhost" | "127.0.0.1")) && back.port().is_some() && back.path() == "/auth/callback");
+    (url.as_str().starts_with("https://auth.openai.com/oauth/authorize?") && url.fragment().is_none()
+        && url.query_pairs().any(|(key, value)| key == "redirect_uri" && local(&value))
+        && !url.query_pairs().any(|(key, _)| matches!(key.as_ref(), "code" | "access_token" | "refresh_token" | "id_token" | "token")))
+        .then(|| url.into())
 }
 
 fn pipe_lines(
@@ -601,6 +604,11 @@ async fn kill(child: &mut Child) {
     if let Some(pid) = child.id() {
         let _ = tokio::task::spawn_blocking(move || crate::codex::rpc::kill_tree(pid)).await;
     }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await;
+    }
     let _ = child.kill().await;
 }
 
@@ -627,6 +635,8 @@ async fn begin_login_for(st: &AppState, dir: PathBuf, cmd: &mut Command, emit: &
         use std::process::Stdio;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.kill_on_drop(true).spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -658,10 +668,18 @@ async fn finish_claude_login(st: &AppState, accounts: &Arc<ClaudeAccounts>, mut 
         if let Some(claude) = &job.claude {
             if let Err(error) = claude.wait_for_prompt(Duration::from_secs(20)).await { return error; }
         }
-        std::future::pending::<&'static str>().await
+        tokio::time::sleep(SIGN_IN_LIMIT).await;
+        SIGN_IN_EXPIRED
+    };
+    let opened = async {
+        if let Some(claude) = &job.claude && let Some(prompt) = claude.wait_for_opened(&job.dir).await {
+            emit(LoginEvent::ClaudePrompt(prompt));
+        }
+        std::future::pending::<()>().await
     };
     let exit = tokio::select! {
         s = job.child.wait() => Ok(Some(s)),
+        () = opened => unreachable!(),
         _ = &mut job.cancel => Ok(None),
         error = prompt_timeout => Err(error),
     };
@@ -706,11 +724,12 @@ async fn finish_login(st: &AppState, probe: &impl IdentityProbe, job: LoginJob, 
 
 async fn finish_login_with_alias(st: &AppState, probe: &impl IdentityProbe, mut job: LoginJob, emit: &Emit, alias: Option<String>) {
     let exit = tokio::select! {
-        s = job.child.wait() => Some(s),
+        s = job.child.wait() => Some(s.map_err(|_| "Codex sign-in failed")),
         _ = &mut job.cancel => None,
+        () = tokio::time::sleep(SIGN_IN_LIMIT) => Some(Err(SIGN_IN_EXPIRED)),
     };
+    if !matches!(exit, Some(Ok(_))) { kill(&mut job.child).await; }
     let Some(exit) = exit else {
-        kill(&mut job.child).await;
         remove_home(&job.dir).await;
         return;
     };
@@ -728,7 +747,7 @@ async fn finish_login_with_alias(st: &AppState, probe: &impl IdentityProbe, mut 
             Ok(r)
         }
         Ok(s) => Err(format!("codex login failed ({s})")),
-        Err(_) => Err("Codex sign-in failed".into()),
+        Err(error) => Err(error.into()),
     };
     let mut slot = st.login.lock().await;
     if slot.as_ref().is_none_or(|r| r.dir != job.dir) {
@@ -874,7 +893,13 @@ fn emitter(app: &AppHandle) -> Emit {
                 app.emit("login-done", p)
             }
             LoginEvent::Progress(p) => app.emit("login-progress", p),
-            LoginEvent::ClaudePrompt(prompt) => app.emit_to("main", "claude-login-prompt", prompt),
+            LoginEvent::ClaudePrompt(prompt) => {
+                if let claude_login::Prompt::Opened { url } = &prompt {
+                    let (app, url) = (app.clone(), url.clone());
+                    tauri::async_runtime::spawn_blocking(move || app.opener().open_url(url, None::<&str>));
+                }
+                app.emit_to("main", "claude-login-prompt", prompt)
+            }
         };
     })
 }
@@ -1249,10 +1274,17 @@ pub async fn cancel_account_login(app: AppHandle, state: State<'_, AppState>) ->
 pub(crate) async fn open_claude_login_url(app: AppHandle, state: State<'_, AppState>) -> Result<(), &'static str> {
     let url = state.login.lock().await.as_ref()
         .and_then(|run| run.claude.as_ref())
-        .and_then(|claude| claude.url.get()).cloned()
-        .ok_or("login.claudeOpenFailed")?;
+        .and_then(|claude| claude.opened.get().or(claude.url.get())).cloned()
+        .ok_or("login.openFailed")?;
     tokio::task::spawn_blocking(move || app.opener().open_url(url.as_str(), None::<&str>))
-        .await.map_err(|_| "login.claudeOpenFailed")?.map_err(|_| "login.claudeOpenFailed")
+        .await.map_err(|_| "login.openFailed")?.map_err(|_| "login.openFailed")
+}
+
+#[tauri::command]
+pub(crate) async fn open_codex_login_url(app: AppHandle, url: String) -> Result<(), &'static str> {
+    let url = login_line(&url).ok_or("login.openFailed")?;
+    tokio::task::spawn_blocking(move || app.opener().open_url(url, None::<&str>))
+        .await.map_err(|_| "login.openFailed")?.map_err(|_| "login.openFailed")
 }
 
 #[tauri::command]
@@ -1617,8 +1649,11 @@ mod tests {
     #[test]
     fn login_output_allowlist_rejects_arbitrary_text_queries_and_secret_sentinels() {
         for line in ["synthetic-private-output", "accessToken=synthetic-private-output", "https://auth.openai.com/codex/device?token=synthetic-private-output", "https://claude.ai/oauth/authorize?code=synthetic-private-output"] {assert!(login_line(line).is_none());}
-        assert!(login_line("\u{1b}[32mABCD-12345\u{1b}[0m").is_some());
-        assert_eq!(login_line("Open https://auth.openai.com/codex/device in your browser").as_deref(),Some("Open https://auth.openai.com/codex/device in your browser"));
+        let link = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_fixture&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid+profile&code_challenge=fixture&code_challenge_method=S256&state=fixture";
+        assert_eq!(login_line(&format!("\u{1b}[94m{link}\u{1b}[0m")).as_deref(), Some(link));
+        for bad in [link.replace("127.0.0.1", "example.test"), format!("{link}&access_token=synthetic"), link.replace("auth.openai.com", "auth.openai.com.example.test"), format!("{link}#synthetic"), format!("see {link}")] {
+            assert!(login_line(&bad).is_none(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -1770,14 +1805,15 @@ mod tests {
     #[tokio::test]
     async fn login_success_saves_account_and_removes_temp_home() {
         let e = env();
+        const LINK: &str = "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback";
         let (emit, events) = recorder();
         let dir = e.t.path().join("login").join("1");
-        let job = begin_login(&e.st, dir.clone(), shell(&["echo", "Waiting", "for", "sign-in..."]), &emit).await.unwrap();
+        let job = begin_login(&e.st, dir.clone(), shell(&["echo", LINK]), &emit).await.unwrap();
         assert!(dir.is_dir());
         finish_login(&e.st, &LoginProbe(Some("new@x.com (free)")), job, &emit).await;
         assert!(!dir.exists());
         assert!(e.st.login.lock().await.is_none());
-        assert!(events.lock().unwrap().iter().any(|e| matches!(e, LoginEvent::Output(o) if o.line.trim() == "Waiting for sign-in...")));
+        assert!(events.lock().unwrap().iter().any(|e| matches!(e, LoginEvent::Output(o) if o.line == LINK)));
         assert_eq!(done_events(&events), [LoginDone { ok: true, key: Some("new@x.com (free)".into()), error: None }]);
         let saved = e.st.store.list(Service::Codex).into_iter().find(|a| a.key == "new@x.com (free)").unwrap();
         assert_eq!(std::fs::read_to_string(saved.dir.join("auth.json")).unwrap(), "fresh");
@@ -1833,6 +1869,53 @@ mod tests {
         assert!(e.st.login.lock().await.is_none());
         assert_eq!(done_events(&events), [LoginDone { ok: false, key: None, error: Some("cancelled".into()) }]);
         assert_eq!(e.st.store.list(Service::Codex).len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn abandoned_sign_in_expires_kills_child_and_frees_the_slot() {
+        let e = env();
+        let (accounts, _) = crate::claude::accounts::tests::setup(&e.t.path().join("claude"), 0);
+        let (emit, events) = recorder();
+        for service in [Service::Codex, Service::Claude] {
+            let dir = e.t.path().join("login").join(format!("{service:?}"));
+            let mut long = shell(&["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]);
+            let job = begin_login_for(&e.st, dir.clone(), &mut long, &emit, service).await.unwrap();
+            if let Some(claude) = &job.claude { claude.observe("https://claude.ai/oauth/authorize?code=true&client_id=11111111-2222-3333-4444-555555555555"); }
+            let started = std::time::Instant::now();
+            let finish = async {
+                if service == Service::Codex {
+                    finish_login(&e.st, &LoginProbe(Some(A)), job, &emit).await;
+                } else {
+                    finish_claude_login(&e.st, &accounts, job, None, &emit).await;
+                }
+            };
+            tokio::time::pause();
+            tokio::join!(finish, async {
+                tokio::task::yield_now().await;
+                tokio::time::advance(SIGN_IN_LIMIT).await;
+                tokio::time::resume();
+            });
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(!dir.exists());
+            assert!(e.st.login.lock().await.is_none());
+            assert_eq!(done_events(&events).last(), Some(&failed(SIGN_IN_EXPIRED.into())));
+        }
+        assert_eq!(e.st.store.list(Service::Codex).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_a_sign_in_also_stops_what_its_launcher_started() {
+        let e = env();
+        let (emit, _) = recorder();
+        let dir = e.t.path().join("login").join("group");
+        let mut job = begin_login(&e.st, dir, shell(&["sleep 30 & echo; wait"]), &emit).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        kill(&mut job.child).await;
+        for reader in job.readers.drain(..) {
+            tokio::time::timeout(Duration::from_secs(5), reader).await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

@@ -46,6 +46,7 @@
     "allow-cancel-codex-login",
     "allow-start-claude-login",
     "allow-open-claude-login-url",
+    "allow-open-codex-login-url",
     "allow-submit-claude-login-code",
     "allow-cancel-account-login",
     "allow-start-account-login",

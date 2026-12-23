@@ -270,19 +270,19 @@
 .surface-dialog .login-panel { display: grid; gap: 12px; }
 .surface-dialog .login-panel > * { margin: 0; min-width: 0; }
 .surface-dialog .login-panel h3 { font-size: 16px; }
+.surface-dialog .login-panel .status { font-size: 14px; text-wrap: pretty; }
 .surface-dialog .panel-actions { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
 .surface-dialog .claude-login-code { margin-top: 0; }
-.surface-dialog .login-panel .kv { margin: 0; }
-.surface-dialog .login-panel .kv .k { flex: none; width: auto; min-width: 5.5em; }
 .claude-login-fallback summary { cursor: pointer; color: var(--sub); text-decoration: underline dotted; text-underline-offset: 3px; }
 .claude-login-fallback summary:hover { color: var(--fg); }
 .claude-login-fallback-body { display: grid; gap: 10px; margin-top: 10px; min-width: 0; }
 .claude-login-fallback-body > * { margin: 0; min-width: 0; }
 .claude-login-code label { color: var(--sub); }
-.claude-login-url { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.claude-login-url { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--sub); }
+.surface-dialog .claude-login-fallback[open] ~ .panel-actions { padding-top: 12px; border-top: 1px solid var(--line); }
 .claude-login-code { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
 .claude-login-code label { display: grid; gap: 4px; min-width: 0; flex: 1; }
-.claude-login-code input { width: 100%; min-width: 0; }
+.claude-login-code input { width: 100%; min-width: 0; min-height: 34px; }
 .render-recovery { box-sizing: border-box; min-height: 100vh; display: grid; place-items: center; padding: 16px; font-size: 14px; }
 .render-card { box-sizing: border-box; width: min(100%, 480px); display: grid; gap: 14px; padding: 24px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; color: var(--fg); box-shadow: 0 8px 22px #0004; }
 .render-card p { margin: 0; }

@@ -62,7 +62,7 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
       : st === "last-known" ? [lastKnown, codex] : st === "no-window" ? [noWindow, codex] : [claude, codex];
     return { providers, theme: st === "light" ? "light" : "dark" };
   }
-  const { fixtureSnapshot, fixturePolicy, fixtureSettings, LOGIN_LINES } = await import("../dev/fixtures");
+  const { fixtureSnapshot, fixturePolicy, fixtureSettings, CODEX_LINK } = await import("../dev/fixtures");
   const state = devState() ?? "normal";
   if (cmd === "get_token_usage") return (await import("../dev/usage")).fixtureUsage(args);
   if (cmd === "get_account_history") return (await import("../dev/usage")).fixtureHistory(args);
@@ -233,10 +233,11 @@ async function mockCall(cmd: string, args?: Record<string, unknown>): Promise<un
       if (state === "login-timeout") return mockEmit("login-done", { ok: false, error: "login.claudeTimeout" });
       mockEmit("claude-login-prompt", { kind: "browser", url: "https://claude.com/cai/oauth/authorize?code=true&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback" });
       mockEmit("claude-login-prompt", { kind: "code" });
+      if (state !== "login-code") mockEmit("claude-login-prompt", { kind: "opened", url: "https://claude.com/cai/oauth/authorize?code=true&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback" });
     }, 300);
   }
   if (cmd === "start_codex_login" || (cmd === "start_account_login" && args?.service === "codex")) {
-    setTimeout(() => LOGIN_LINES.forEach((line) => mockEmit("login-output", { line })), 300);
+    setTimeout(() => mockEmit("login-output", { line: CODEX_LINK }), 300);
   }
   if (cmd === "cancel_codex_login" || cmd === "cancel_account_login") {
     setTimeout(() => mockEmit("login-done", { ok: false, error: "cancelled" }), 300);

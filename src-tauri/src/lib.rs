@@ -409,6 +409,7 @@ pub fn run() {
             commands::cancel_codex_login,
             commands::start_claude_login,
             commands::open_claude_login_url,
+            commands::open_codex_login_url,
             commands::submit_claude_login_code,
             commands::cancel_account_login,
             commands::start_account_login,

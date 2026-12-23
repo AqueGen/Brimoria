@@ -301,11 +301,11 @@ pub(crate) async fn enroll_live_in(store: &Store, probe: &impl IdentityProbe, li
 pub fn login_command(tmp_home: &Path) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
-        c.args(["/C", "codex", "login", "--device-auth"]);
+        c.args(["/C", "codex", "login"]);
         c
     } else {
         let mut c = Command::new("codex");
-        c.args(["login", "--device-auth"]);
+        c.arg("login");
         c
     };
     cmd.env("CODEX_HOME", tmp_home)
@@ -753,17 +753,17 @@ mod tests {
     }
 
     #[test]
-    fn login_command_runs_device_auth_in_tmp_home() {
+    fn login_command_signs_in_through_the_browser_in_tmp_home() {
         let home = Path::new("tmp-home");
         let cmd = login_command(home);
         let std = cmd.as_std();
         let args: Vec<_> = std.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         if cfg!(windows) {
             assert_eq!(std.get_program(), "cmd");
-            assert_eq!(args, ["/C", "codex", "login", "--device-auth"]);
+            assert_eq!(args, ["/C", "codex", "login"]);
         } else {
             assert_eq!(std.get_program(), "codex");
-            assert_eq!(args, ["login", "--device-auth"]);
+            assert_eq!(args, ["login"]);
         }
         let envs: Vec<_> = std.get_envs().collect();
         let os = std::ffi::OsStr::new;

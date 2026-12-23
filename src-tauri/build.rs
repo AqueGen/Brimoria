@@ -42,6 +42,7 @@ fn main() {
             "cancel_codex_login",
             "start_claude_login",
             "open_claude_login_url",
+            "open_codex_login_url",
             "submit_claude_login_code",
             "cancel_account_login",
             "start_account_login",

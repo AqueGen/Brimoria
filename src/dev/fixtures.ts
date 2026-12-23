@@ -1,12 +1,7 @@
 import type { AccountView, Snapshot } from "../state/types";
 import type { Policy, SettingsView } from "../state/automation";
 
-export const LOGIN_LINES = [
-  "Starting device code sign-in",
-  "Open https://auth.openai.com/codex/device in your browser",
-  "Enter this one-time code: ABCD-12345",
-  "Waiting for sign-in...",
-];
+export const CODEX_LINK = "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback";
 
 export const fixturePolicy: Policy = {
   autoSwitch: true, primary: null, strategy: "best", windows: "both", models: { mode: "none" },
